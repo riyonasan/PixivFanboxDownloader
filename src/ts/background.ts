@@ -87,6 +87,7 @@ async function handleDownloadMessage(
       uuid: false,
       size: -1,
       source: 'eagle',
+      taskBatch: msg.taskBatch,
       recordKey: msg.recordKey,
     }
 

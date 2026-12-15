@@ -18,7 +18,7 @@ function harness(options = {}) {
   const calls = []
   let offset = 0
   const persisted = []
-  const context = { exports: {}, Uint8Array, ArrayBuffer, URL, AbortSignal,
+  const context = { exports: {}, Uint8Array, ArrayBuffer, URL, AbortSignal, AbortController, setTimeout: options.setTimer || setTimeout, clearTimeout,
     chrome: { runtime: { getURL: (name) => 'chrome-extension://test/' + name }, storage: { local: {
       get: async () => options.unconfigured ? {} : { spoolProofToken: 't'.repeat(40) },
       set: async (value) => persisted.push(value),
@@ -29,6 +29,9 @@ function harness(options = {}) {
         return { ok: !options.noProvisioning, json: async () => ({ token: options.badToken || 't'.repeat(40) }) }
       }
       if (url === (options.sourceURL || file.url)) {
+        if (options.stalled) return new Promise((_,reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), {once:true})
+        })
         if (options.sourceError) throw new Error('source failure')
         const data = options.bytes || new Uint8Array([1, 2, 3, 4, 5])
         let read = false
@@ -57,7 +60,7 @@ function harness(options = {}) {
         assert.equal(Number(init.headers['X-Offset']), offset)
         assert.ok(init.body.byteLength <= 1048576)
         offset += init.body.byteLength
-        return { ok: !options.chunkFailure, status: 507, json: async () => ({ offset: options.badOffset ? 999 : offset }) }
+        return { ok: !options.chunkFailure, status: options.chunkFailure ? 507 : 200, json: async () => ({ offset: options.badOffset ? 999 : offset }) }
       }
       assert.ok(url.endsWith('/commit'))
       const size = JSON.parse(init.body).size
@@ -301,4 +304,25 @@ test('SPA navigation prevents saving an attachment from the previous post', asyn
   await h.nodes.get('#spoolProofSave').listeners.click()
   assert.equal(h.sent.length, 0)
   assert.match(h.nodes.get('#spoolProofStatus').textContent, /投稿が変わりました/)
+})
+
+test('managed stream reports bytes, daily limits, throttling and capacity without a false commit', async () => {
+  const updates=[]
+  const watch={remaining:5,progress:async n=>updates.push(n)}
+  const h=harness({production:true})
+  await h.spool(productionFile(),undefined,watch)
+  assert.deepEqual(updates,[5])
+  for (const [failure,issue] of [[{sourceStatus:429},'rate'],[{sourceStatus:404},'missing'],[{chunkFailure:true},'capacity'],[{},'daily']]) {
+    const test=harness({production:true,...failure})
+    await assert.rejects(test.spool(productionFile(),undefined,{...watch,remaining:issue==='daily'?4:5}),e=>e.issue===issue)
+    assert.equal(test.calls.filter(c=>c.url.endsWith('/commit')).length,0)
+  }
+})
+
+test('a source with no progress aborts without a commit, independent of the whole-transfer deadline',async()=>{
+  let ms=0
+  const h=harness({production:true,stalled:true,setTimer:(fn,n)=>{ms=n;queueMicrotask(fn);return 0}})
+  await assert.rejects(h.spool(productionFile(),undefined,{remaining:100,progress:async()=>{}}),e=>e.issue==='timeout')
+  assert.equal(ms,60000)
+  assert.equal(h.calls.some(c=>c.url.endsWith('/commit')),false)
 })

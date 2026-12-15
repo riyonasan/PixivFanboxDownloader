@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -52,6 +53,8 @@ class EagleClient:
             raise ValueError('Use the dedicated UNC share')
         self.library_path, self.library_mount = library_path, Path(library_mount)
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        self._preview_tree = None
+        self._preview_until = self._offline_until = 0
 
     def request(self, endpoint, payload=None):
         try:
@@ -88,58 +91,87 @@ class EagleClient:
             raise Unavailable('library_mount_unavailable')
         return self.library_path
 
-    def prepare(self, spec, staged):
-        library = self.ready()
+    def _folder(self, path, folders, create):
         parent = None
-        for name in folder_path(spec['fileName']):
-            folders = self.request('folder/list')
+        for name in path:
             if not isinstance(folders,list):
                 raise Unavailable('eagle_folders_unavailable')
-            def children(items, identifier):
-                if identifier is None:
-                    return items
-                for item in items:
-                    if item['id'] == identifier:
-                        return item.get('children', [])
-                    found = children(item.get('children', []), identifier)
-                    if found is not None:
-                        return found
-                return None
-            matches = [item for item in (children(folders, parent) or []) if item['name'] == name]
+            matches = [item for item in folders if item['name'] == name]
             if len(matches) > 1:
                 raise Held('ambiguous_folder')
             if matches:
                 parent = matches[0]['id']
+                folders = matches[0].get('children', [])
+            elif not create:
+                return None
             else:
                 created = self.request('folder/create', {'folderName':name, **({'parent':parent} if parent else {})})
                 if not isinstance(created, dict) or not created.get('id'):
                     raise Held('folder_not_confirmed')
+                # A newly created folder is empty. The next level can still be created under it.
                 parent = created['id']
+                folders = []
+        return parent
+
+    def preview(self, website, files):
+        """No creation or registration. These are hints, never verified receipts."""
+        if time.monotonic() < self._offline_until:
+            raise Unavailable('eagle_offline')
+        hints, by_path = {}, {}
+        try:
+            self.ready()
+            if self._preview_tree is None or time.monotonic() >= self._preview_until:
+                self._preview_tree = self.request('folder/list')
+                self._preview_until = time.monotonic()+30
+            for file in files:
+                path = tuple(folder_path(file['name']))
+                if path not in by_path:
+                    folder = self._folder(path, self._preview_tree, False)
+                    by_path[path] = list(self._items(folder)) if folder else []
+                name, ext = file['name'].split('/')[-1].rsplit('.', 1)
+                candidates = [x for x in by_path[path] if canonical_ext(x.get('ext',''))==canonical_ext(ext)
+                              and same_name(x.get('name',''),name)]
+                if candidates:
+                    item = candidates[0]
+                    match = len(candidates)==1 and item.get('url')==website and (
+                        file['size'] is None or item.get('size')==file['size'])
+                    hints[file['fileId']] = 'existing' if match else 'ambiguous'
+            return hints
+        except Unavailable:
+            self._offline_until = time.monotonic()+60
+            raise
+
+    def prepare(self, spec, staged, create=True):
+        library = self.ready()
+        parent = self._folder(folder_path(spec['fileName']), self.request('folder/list'), create)
+        if not parent:
+            raise Held('folder_not_confirmed')
         final = spec['fileName'].split('/')[-1]
         return {'path':self.unc_root+'\\'+staged.name, 'name':final.rsplit('.',1)[0],
                 'website':spec['website'], 'tags':spec['tags'], 'folderId':parent}, library
 
-    def find(self, payload, marker=None):
-        items, offset = [], 0
-        ext = canonical_ext(payload['path'].rsplit('.',1)[-1])
+    def _items(self, folder):
+        offset = 0
         while True:
-            page = self.request('item/list?'+urllib.parse.urlencode({'folders':payload['folderId'],'limit':1000,'offset':offset}))
+            page = self.request('item/list?'+urllib.parse.urlencode({'folders':folder,'limit':1000,'offset':offset}))
             if not isinstance(page, list):
                 raise Unavailable('eagle_list_unavailable')
             for item in page:
                 if not isinstance(item,dict):
                     raise Unavailable('eagle_list_unavailable')
-                if item.get('isDeleted') or payload['folderId'] not in item.get('folders', []):
-                    continue
-                if marker is not None:
-                    matches = item.get('annotation') == marker
-                else:
-                    matches = same_name(item.get('name',''),payload['name']) and canonical_ext(item.get('ext','')) == ext
-                if matches:
-                    items.append(item)
+                if not item.get('isDeleted') and folder in item.get('folders', []):
+                    yield item
             if len(page) < 1000:
-                return items
+                return
             offset += len(page)
+
+    def find(self, payload, marker=None):
+        items = self._items(payload['folderId'])
+        if marker is not None:
+            return [item for item in items if item.get('annotation') == marker]
+        ext = canonical_ext(payload['path'].rsplit('.',1)[-1])
+        return [item for item in items if same_name(item.get('name',''),payload['name'])
+                and canonical_ext(item.get('ext','')) == ext]
 
     def verify(self, item, job, payload, library):
         if self.ready() != library:

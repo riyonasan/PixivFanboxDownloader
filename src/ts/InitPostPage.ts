@@ -123,10 +123,14 @@ class InitPostPage extends InitPageBase {
     try {
       const data = await API.getPost(
         Utils.getURLPathField(window.location.pathname, 'posts'),
+        getAutoProfile() ? 25000 : undefined,
       )
       const post = data.body.post || data.body
       const autoProfile = getAutoProfile()
       if (autoProfile) {
+        if (post.creatorId !== autoProfile.creatorId || String(post.id) !== Utils.getURLPathField(location.pathname, 'posts')) {
+          throw new Error('表示中の記事と取得対象が一致しません')
+        }
         this.autoPostDetails = {
           creatorName: post.user?.name || autoProfile.name,
           postTitle: post.title,
@@ -143,7 +147,9 @@ class InitPostPage extends InitPageBase {
       await this.fetchAllComments(post)
       this.afterFetchPost(data)
     } catch (error) {
-      console.log(error)
+      if (getAutoProfile() && (error as {status?:number})?.status === 429) {
+        await chrome.runtime.sendMessage({msg:'auto_rate'}).catch(() => {})
+      }
       if ((error as Error).message) {
         log.error((error as Error).message)
       }

@@ -1,3 +1,4 @@
+import { getSupportingCreators } from '../SupportingCreators'
 import { API } from '../API'
 import { Plan } from '../CrawlResult.d'
 import { lang } from '../Lang'
@@ -47,11 +48,15 @@ class SaveFanCard {
     let createIds: string[] = []
 
     if (scope === 'all') {
-      const allPlan = await API.getAllSupportingPlan()
-      if (Array.isArray(allPlan.body) && allPlan.body.length > 0) {
-        createIds = allPlan.body.map((plan) => plan.creatorId)
-      } else {
-        const msg = lang.transl('_你没有赞助任何创作者所以无法生成粉丝卡')
+      try {
+        const allPlan = await API.getAllSupportingPlan()
+        createIds = getSupportingCreators(allPlan.body).map(item => item.creatorId)
+        if (!createIds.length) {
+          throw new Error(lang.transl('_你没有赞助任何创作者所以无法生成粉丝卡'))
+        }
+      } catch (error) {
+        this.busy = false
+        const msg = error instanceof Error ? error.message : '支援中の一覧を取得できませんでした'
         log.error(msg)
         msgBox.error(msg)
         return

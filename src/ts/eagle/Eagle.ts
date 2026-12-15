@@ -161,7 +161,7 @@ class Eagle {
 
     let response: Response
     try {
-      response = await fetch(url, { credentials: 'include' })
+      response = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(1800000) })
     } catch {
       throw new Error('Unable to download FANBOX file (network error)')
     }
@@ -321,6 +321,7 @@ class Eagle {
 
   private async request<T>(path: string, body?: object) {
     const response = await fetch(`${this.apiURL}/${path}`, {
+      signal: AbortSignal.timeout(25000),
       method: body === undefined ? 'GET' : 'POST',
       headers:
         body === undefined ? undefined : { 'Content-Type': 'application/json' },

@@ -1,4 +1,8 @@
+export type Kind = 'image' | 'zip' | 'music' | 'ps' | 'video' | 'other' | 'text'
+
 export interface AutoCreatorProfile {
+  kinds?: Kind[]
+  watchStart?: number
   creatorId: string
   name: string
   free: boolean

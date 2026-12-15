@@ -11,6 +11,8 @@ class CreateHtmlDocument {
     data: PostBody,
     result: ResultMeta,
     useRemoteSources: boolean = false,
+    prefs = settings,
+    taskDate?: Date,
   ) {
     const postUrl = `https://www.fanbox.cc/@${encodeURIComponent(
       data.creatorId,
@@ -20,7 +22,7 @@ class CreateHtmlDocument {
     const htmlPath = fileName.getFileName({
       ...commonResult,
       ...result.textContent,
-    })
+    }, prefs, taskDate)
     let coverHtml = ''
     let body = ''
 
@@ -50,6 +52,7 @@ class CreateHtmlDocument {
                 commonResult,
                 htmlPath,
                 useRemoteSources,
+                prefs,
               )
             }
 
@@ -83,7 +86,7 @@ class CreateHtmlDocument {
               return this.renderExternalLink(url, url, 'embed')
             }
 
-            if (block.type !== 'url_embed' || !settings.saveLink) {
+            if (block.type !== 'url_embed' || !prefs.saveLink) {
               return ''
             }
             const urlEmbed = data.body!.urlEmbedMap[block.urlEmbedId]
@@ -143,6 +146,7 @@ class CreateHtmlDocument {
                   commonResult,
                   htmlPath,
                   useRemoteSources,
+                  prefs,
                 ),
               )
               .join('\n') + body
@@ -175,7 +179,7 @@ class CreateHtmlDocument {
       const coverPath = fileName.getFileName({
         ...commonResult,
         ...cover,
-      })
+      }, prefs, taskDate)
       const relativeCoverPath = this.getRelativePath(htmlPath, coverPath)
       if (useRemoteSources) {
         if (!body.includes(cover.url)) {
@@ -186,7 +190,7 @@ class CreateHtmlDocument {
       }
     }
 
-    const commentsHtml = await renderCommentsHtml.render(data)
+    const commentsHtml = await renderCommentsHtml.render(data, prefs)
 
     return `<!doctype html>
 <html lang="en">
@@ -277,6 +281,7 @@ class CreateHtmlDocument {
     commonResult: CommonResult,
     htmlPath: string,
     useRemoteSources: boolean,
+    prefs = settings,
   ) {
     const downloadedImage = result.files.find(
       (file) => file.fileID === image.id,
@@ -296,7 +301,7 @@ class CreateHtmlDocument {
     }
 
     return this.renderImage(
-      image[settings.imageSize === 'original' ? 'originalUrl' : 'thumbnailUrl'],
+      image[prefs.imageSize === 'original' ? 'originalUrl' : 'thumbnailUrl'],
       image.id,
     )
   }

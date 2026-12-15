@@ -1,3 +1,4 @@
+import { getAutoProfile } from '../auto/AutoSession'
 // 下载控制
 import { EVT } from '../EVT'
 import { Tools } from '../Tools'
@@ -91,7 +92,7 @@ class DownloadControl {
       if (!this.taskBatch) {
         return
       }
-      if (msg.data?.source === 'spool' && msg.data.taskBatch !== this.taskBatch) return
+      if (msg.data?.source && msg.data.taskBatch !== this.taskBatch) return
 
       if (msg.msg === 'eagle_error') {
         const error = msg.err || 'unknown error'
@@ -185,9 +186,11 @@ class DownloadControl {
         throw new Error('Eagle history key is missing')
       }
       await downloadRecord.recordEagleSuccess(data.recordKey)
+      if (data.taskBatch !== this.taskBatch) return
       EVT.fire('downloadSuccess', data)
       this.downloadSuccess(data)
     } catch (error) {
+      if (data.taskBatch !== this.taskBatch) return
       const message = error instanceof Error ? error.message : String(error)
       log.error(`Unable to save Eagle history: ${message}`)
       msgBox.once(
@@ -506,7 +509,7 @@ class DownloadControl {
         // 如果仍按抓取时的 ext 下载，会得到不符合当前设置的 HTML 文件
         const isHtml =
           !!result.htmlData &&
-          settings.saveText &&
+          (getAutoProfile()?.kinds?.includes('text') ?? settings.saveText) &&
           settings.textFormat === 'html'
 
         // 有可保存的文本内容时才生成文件。

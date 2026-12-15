@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from service import Storage, Handler, Rejected, CHUNK, make_server
 from fifo import Queue, validate_spec
 from eagle_client import EagleClient
+from imports import Imports
 
 GIB = 1024**3
 MAX_FILE = 1024 * GIB  # Streaming; capacity is checked before and during transfer.
@@ -78,6 +79,7 @@ class SpoolStorage(Storage):
             CREATE INDEX IF NOT EXISTS notifications_kind_sent ON notifications(kind,sent);
         ''')
         self.queue = Queue(self.db, self.objects, spool, client)
+        self.imports = Imports(self, validate_config)
         for row in self.db.execute("SELECT * FROM receipts WHERE state='committing'").fetchall():
             self.recover(row)
         self.queue.recover_saved()
@@ -150,16 +152,14 @@ class SpoolStorage(Storage):
                 result['eagleState'] = self.queue.job(key)['state']
         return result
 
-    def apply_config(self, value):
-        body = validate_config(value)
-        revision = hashlib.sha256(body.encode()).hexdigest()
+    def apply_config(self, value, expected=None):
         with self.db:
-            self.db.execute('INSERT INTO configuration VALUES (1,?,?) ON CONFLICT(singleton) DO UPDATE SET revision=excluded.revision,body=excluded.body',(revision,body))
+            self.imports.configure(value, expected)
         return self.config()
 
     def config(self):
         row = self.db.execute('SELECT revision,body FROM configuration WHERE singleton=1').fetchone()
-        return {'revision':row[0],'value':json.loads(row[1])} if row else {'revision':None,'value':None}
+        return {'revision':row[0],'value':json.loads(row[1]),'rules':self.imports.rules()} if row else {'revision':None,'value':None}
 
     def status(self):
         rows = self.db.execute('''SELECT r.key AS receiptId,r.name AS fileName,r.size,r.sha256,r.state AS saveState,
@@ -196,6 +196,9 @@ class SpoolHandler(Handler):
         super().handle_request()
 
     def extra_request(self, path, content):
+        if self.command=='POST' and (match:=re.fullmatch(r'/v1/import/([a-z]+)',path)):
+            local = ipaddress.ip_address(self.client_address[0]).is_loopback
+            return self.server.storage.imports.handle(match[1], json.loads(content), local)
         if self.command=='GET' and path=='/v1/health':
             return {'mode':'spool','eagleEnabled':True,'maxSize':MAX_FILE,**self.server.storage.capacity()}
         if self.command=='GET' and path=='/v1/config':
@@ -203,7 +206,12 @@ class SpoolHandler(Handler):
         if self.command=='GET' and path=='/v1/status':
             return self.server.storage.status()
         if self.command=='POST' and path=='/v1/config':
-            return self.server.storage.apply_config(json.loads(content))
+            body = json.loads(content)
+            if isinstance(body,dict) and set(body)=={'expected','value'}:
+                if body['expected'] != self.server.storage.config()['revision']:
+                    raise Rejected('Configuration changed',409)
+                return self.server.storage.apply_config(body['value'],body['expected'])
+            return self.server.storage.apply_config(body)
         if self.command=='POST' and path=='/v1/config/applied':
             body = json.loads(content)
             if (not ipaddress.ip_address(self.client_address[0]).is_loopback or not isinstance(body,dict)
@@ -211,10 +219,14 @@ class SpoolHandler(Handler):
                 raise Rejected('Only the local collector can confirm the current configuration',409)
             self.server.storage.transition('applied_configuration',body['revision'])
             return {'revision':body['revision']}
+        if self.command=='POST' and (match:=re.fullmatch(r'/v1/held/([a-f0-9]{64})/check',path)):
+            return self.server.storage.imports.queue_check(match[1])
         if self.command=='POST' and (match:=re.fullmatch(r'/v1/held/([a-f0-9]{64})/resubmit',path)):
             body = json.loads(content)
             if not isinstance(body,dict) or set(body)!={'confirmNotRegistered'}:
                 raise Rejected('Explicit confirmation is required')
+            if self.server.storage.imports.one("SELECT 1 FROM eagle_rechecks WHERE receipt=?",match[1]):
+                raise Rejected('Wait for the read-only check to finish',409)
             try:
                 self.server.storage.queue.resubmit(match[1],body['confirmNotRegistered'])
             except ValueError:
@@ -281,6 +293,10 @@ def worker(root, spool, client, stop, notification_url, deletion_enabled=False):
             try:
                 storage.capacity()
                 storage.queue.step()
+                storage.imports.check_requested()
+                until = time.monotonic()+2
+                while not stop.is_set() and time.monotonic() < until and storage.imports.lookup():
+                    pass
                 if deletion_enabled:
                     storage.queue.cleanup_step()
                 for cleanup in storage.db.execute("SELECT receipt_key,state FROM local_cleanup").fetchall():

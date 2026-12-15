@@ -1,10 +1,49 @@
+import { coolDown } from '../manager/Collector'
 import { ProofFile, SpoolFile, SpoolAuthError, saveProofFile, saveSpoolFile } from './SpoolClient'
 import { localSpoolConfig, spoolRequest, acquisitionKeys, notifySpoolAuthentication } from './SpoolRuntime'
 import { AutoCreatorProfile } from '../auto/AutoTypes'
 import { totalDownload } from '../TotalDownload'
 
+let sync: Promise<unknown> = Promise.resolve()
+async function syncAuthor(id: string) {
+  const job = await spoolRequest('/v1/import/dashboard', { id }, true)
+  if (job.spec.watch === 'keep' || !job.confirmed) return
+  const remote = await spoolRequest('/v1/config', undefined, true)
+  const latest = remote.value.profiles.find((p: AutoCreatorProfile) => p.creatorId === job.creator)
+  const { autoCreatorProfiles } = await chrome.storage.local.get('autoCreatorProfiles')
+  const list = (autoCreatorProfiles || []) as AutoCreatorProfile[]
+  const i = list.findIndex(p => p.creatorId === job.creator)
+  if (latest) {
+    const rule = remote.rules[job.creator]
+    const profile = { ...latest, since: list[i]?.since ?? rule?.since ?? job.confirmed, kinds: rule?.kinds }
+    if (i < 0) list.push(profile)
+    else list[i] = profile
+  } else if (i >= 0) list.splice(i, 1)
+  await chrome.storage.local.set({ autoCreatorProfiles: list })
+}
+
+async function command(verb: string, body: Record<string, unknown>) {
+  const manager = (await localSpoolConfig()).role === 'manager'
+  if (verb === 'role') return { manager, version: chrome.runtime.getManifest().version }
+  if (!manager) throw new Error('管理用の拡張で開いてください')
+  if (verb === 'check' && typeof body?.receipt === 'string' && /^[a-f0-9]{64}$/.test(body.receipt)) {
+    return spoolRequest('/v1/held/' + body.receipt + '/check', {}, true)
+  }
+  if (!['dashboard','preview','action','issues'].includes(verb)) throw new Error('操作を確認してください')
+  const result = await spoolRequest('/v1/import/' + verb, body, true)
+  if (verb === 'action' && body.action === 'confirm') {
+    sync = sync.catch(() => {}).then(() => syncAuthor(result.id))
+    try {
+      await sync
+    } catch {
+      return { ...result, localPending: true }
+    }
+  }
+  return result
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!['spool_proof_save', 'spool_proof_options', 'spool_save', 'spool_apply', 'spool_status', 'spool_resubmit'].includes(message?.msg)) return false
+  if (!['manager_command', 'spool_proof_save', 'spool_proof_options', 'spool_save', 'spool_apply', 'spool_status', 'spool_resubmit'].includes(message?.msg)) return false
   let source: URL
   try {
     source = new URL(sender.url || '')
@@ -12,6 +51,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         source.protocol !== 'https:' ||
         !(source.hostname === 'fanbox.cc' || source.hostname.endsWith('.fanbox.cc'))) return false
   } catch { return false }
+  if (message.msg === 'manager_command') {
+    void command(message.verb, message.body).then(result => sendResponse({ result }))
+      .catch(error => sendResponse({ error: error instanceof Error && /^[ぁ-んァ-ン一-龠]/.test(error.message)
+        ? error.message : 'ミニPCから応答を確認できません。再送前に依頼履歴を確認してください。' }))
+    return true
+  }
   if (message.msg === 'spool_proof_options') {
     void chrome.runtime.openOptionsPage()
     return false
@@ -28,7 +73,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const settings: Record<string, unknown> = {}
       for (const key of acquisitionKeys) if (key in localSettings) settings[key] = localSettings[key]
       const profiles = ((stored.autoCreatorProfiles || []) as AutoCreatorProfile[]).map(({ creatorId,name,free,pay,minFee,maxFee }) => ({ creatorId,name,free,pay,minFee,maxFee }))
-      const applied = await spoolRequest('/v1/config', { settings, profiles }, true)
+      if (message.confirmAll !== true || (message.expected !== null && typeof message.expected !== 'string'))
+        throw new Error('一括反映の確認が必要です')
+      const applied = await spoolRequest('/v1/config', { expected: message.expected, value: { settings, profiles } }, true)
       const readback = await spoolRequest('/v1/config', undefined, true)
       if (!applied.revision || applied.revision !== readback.revision) throw new Error('設定の読み戻しが一致しません。もう一度確認してください')
       return readback
@@ -61,6 +108,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     .then((receipt) => sendResponse({ receipt }))
     .catch((error: unknown) => {
       if (error instanceof SpoolAuthError) void notifySpoolAuthentication(true)
+      if ((error as { issue?: string })?.issue === 'rate') void coolDown().catch(() => {})
       sendResponse({ error: error instanceof Error ? error.message : '保存に失敗しました' })
     })
   return true

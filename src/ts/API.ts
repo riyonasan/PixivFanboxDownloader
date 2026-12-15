@@ -26,11 +26,12 @@ class API {
 
   // 通用的请求流程
   // 发送 get 请求，返回 json 数据，抛出异常
-  static request<T>(url: string): Promise<T> {
+  static request<T>(url: string, timeout?: number): Promise<T> {
     return new Promise((resolve, reject) => {
       fetch(url, {
         method: 'get',
         credentials: 'include',
+        ...(timeout ? { signal: AbortSignal.timeout(timeout) } : {}),
       })
         .then((response) => {
           if (response.ok) {
@@ -147,9 +148,9 @@ class API {
     return this.request(url)
   }
 
-  static async getPost(postId: string): Promise<Post> {
+  static async getPost(postId: string, timeout?: number): Promise<Post> {
     const url = `https://api.fanbox.cc/post.info?postId=${postId}`
-    return this.request(url)
+    return this.request(url, timeout)
   }
 
   /** 获取投稿的评论列表。offset 用于分页，limit 是单次获取的数量 */
@@ -157,6 +158,7 @@ class API {
     postId: string,
     offset = 0,
     limit = 50,
+    timeout?: number,
   ): Promise<{
     body: {
       commentList: {
@@ -166,7 +168,7 @@ class API {
     }
   }> {
     const url = `https://api.fanbox.cc/post.getComments?postId=${postId}&offset=${offset}&limit=${limit}`
-    return this.request(url)
+    return this.request(url, timeout)
   }
 }
 

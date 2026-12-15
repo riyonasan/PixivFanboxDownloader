@@ -1,3 +1,4 @@
+import { spoolFile } from '../spool/SpoolIdentity'
 // 下载文件，并发送给浏览器下载
 import { EVT } from '../EVT'
 import { fileName } from '../FileName'
@@ -71,23 +72,9 @@ class Download {
       try {
         const result = arg.data
         const generated = 'text' in result
-        // A PNG attachment is still a file; keep the same identity as the proof intake.
-        const image = !generated && (result.index === 0 || new URL(result.url).pathname.includes('/images/post/'))
-        const fileId = generated ? `file:text-${result.ext}`
-          : `${image ? 'image' : 'file'}:${result.index === 0 ? 'cover' : result.fileID}`
         const response = await chrome.runtime.sendMessage({
           msg: 'spool_save', id: arg.id, taskBatch: arg.taskBatch, originalURL: result.url,
-          file: {
-            postId: result.postId, fileId,
-            fileName: generated ? `text.${result.ext}` : image ? `${result.postId}-${result.index === 0 ? 'cover' : result.fileID}.${result.ext}` : `${result.name}.${result.ext}`,
-            expectedSize: result.size, url: generated ? await this.getEagleURL(result.url) : result.url,
-            registration: {
-              fileName: this.fileName,
-              website: `https://www.fanbox.cc/@${encodeURIComponent(result.createID)}/posts/${encodeURIComponent(result.postId)}`,
-              tags: result.tags ? result.tags.split(',').filter(Boolean) : [],
-              ...(image ? { imageIndex: result.index } : {}),
-            },
-          },
+          file: spoolFile(result, this.fileName, generated ? await this.getEagleURL(result.url) : result.url),
         })
         if (!response?.receipt || response.error) throw new Error(response?.error || '保存確認が返りませんでした')
         log.success(`ミニPCへ保存済み / Eagle${response.receipt.eagleState === 'done' ? '登録済み' : '登録待ち'}: ${this.fileName}`)

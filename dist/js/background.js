@@ -68,6 +68,11 @@ class TotalDownload {
         const day = date.getDate().toString().padStart(2, '0');
         return `${year}-${month}-${day}`;
     }
+    async today() {
+        if (!Object.keys(this.data).length)
+            await this.restore();
+        return this.data[this.getDate()] || 0;
+    }
     // 添加下载量
     addDownload(bytes) {
         const date = this.getDate();
@@ -117,15 +122,20 @@ const totalDownload = new TotalDownload();
 (__unused_webpack_module, __webpack_exports__, __webpack_require__) {
 
 __webpack_require__.r(__webpack_exports__);
-/* harmony import */ var _AutoTypes__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./AutoTypes */ "./src/ts/auto/AutoTypes.ts");
-/* harmony import */ var _Ntfy__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./Ntfy */ "./src/ts/auto/Ntfy.ts");
-/* harmony import */ var _spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../spool/SpoolRuntime */ "./src/ts/spool/SpoolRuntime.ts");
+/* harmony import */ var _manager_Collector__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../manager/Collector */ "./src/ts/manager/Collector.ts");
+/* harmony import */ var _AutoTypes__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./AutoTypes */ "./src/ts/auto/AutoTypes.ts");
+/* harmony import */ var _Ntfy__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./Ntfy */ "./src/ts/auto/Ntfy.ts");
+/* harmony import */ var _spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ../spool/SpoolRuntime */ "./src/ts/spool/SpoolRuntime.ts");
+
 
 
 
 const alarmName = 'fanboxAutoCheck';
 const restrictedRetryMs = 24 * 60 * 60 * 1000;
 let checking = false;
+let preferImport = true;
+let scanning = false;
+let scanDue = false;
 let starting = false;
 let startAgain = false;
 // Serialize storage read/modify/write operations from scans, results and the UI.
@@ -189,12 +199,12 @@ async function findNewPosts(tabId, profile, until, delayMs) {
 }
 async function scanProfiles() {
     const stored = await chrome.storage.local.get([
-        _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey,
+        _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey,
         'fanboxSetting',
     ]);
     const interval = stored.fanboxSetting?.crawlInterval;
     const delayMs = Math.max(1000, Number(interval || 1) * 1000);
-    const profiles = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey] || []);
+    const profiles = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey] || []);
     if (profiles.length === 0)
         return;
     let tabId;
@@ -202,15 +212,17 @@ async function scanProfiles() {
     try {
         tabId = await openScanTab();
         for (const profile of profiles) {
+            if ((0,_manager_Collector__WEBPACK_IMPORTED_MODULE_0__.throttled)())
+                break;
             const until = Date.now();
             try {
                 const found = await findNewPosts(tabId, profile, until, delayMs);
                 await updateAutoState(async () => {
                     const latest = await chrome.storage.local.get([
-                        _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey,
-                        _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey,
+                        _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey,
+                        _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey,
                     ]);
-                    const currentProfiles = (latest[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey] ||
+                    const currentProfiles = (latest[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey] ||
                         []);
                     const current = currentProfiles.find((item) => item.creatorId === profile.creatorId);
                     // Settings may have changed while the request was in flight. Scan
@@ -220,28 +232,34 @@ async function scanProfiles() {
                         current.free !== profile.free ||
                         current.pay !== profile.pay ||
                         current.minFee !== profile.minFee ||
-                        current.maxFee !== profile.maxFee)
+                        current.maxFee !== profile.maxFee ||
+                        current.kinds?.join() !== profile.kinds?.join())
                         return;
                     current.since = until;
-                    const pending = (latest[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey] || []);
+                    const pending = (latest[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey] || []);
                     for (const post of found.reverse()) {
                         if (!pending.some((item) => item.postId === post.postId))
                             pending.push(post);
                     }
                     await chrome.storage.local.set({
-                        [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey]: currentProfiles,
-                        [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey]: pending,
+                        [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey]: currentProfiles,
+                        [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey]: pending,
                     });
-                    const previousStatus = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey);
+                    const previousStatus = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey);
                     await chrome.storage.local.set({
-                        [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey]: {
-                            ...previousStatus[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey],
+                        [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey]: {
+                            ...previousStatus[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey],
                             lastCheckedAt: Date.now(),
                         },
                     });
                 });
             }
             catch (error) {
+                if (error instanceof Error && error.message === 'rate') {
+                    scanError = 'FANBOXのアクセス制限。次の巡回で再確認します';
+                    await (0,_manager_Collector__WEBPACK_IMPORTED_MODULE_0__.coolDown)();
+                    break;
+                }
                 scanError = `${profile.name}: ${error instanceof Error ? error.message : String(error)}`;
                 console.error(`Automatic FANBOX check failed for ${profile.creatorId}`, error);
             }
@@ -256,10 +274,10 @@ async function scanProfiles() {
             await chrome.tabs.remove(tabId).catch(() => { });
         }
         await updateAutoState(async () => {
-            const previousStatus = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey);
+            const previousStatus = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey);
             await chrome.storage.local.set({
-                [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey]: {
-                    ...previousStatus[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey],
+                [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey]: {
+                    ...previousStatus[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey],
                     lastError: scanError,
                 },
             });
@@ -267,8 +285,8 @@ async function scanProfiles() {
     }
 }
 async function getActive() {
-    const stored = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoActiveKey);
-    return (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoActiveKey] || null);
+    const stored = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoActiveKey);
+    return (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoActiveKey] || null);
 }
 async function clearStaleActive() {
     const active = await getActive();
@@ -286,7 +304,7 @@ async function clearStaleActive() {
     }
     if (tab)
         await chrome.tabs.remove(active.tabId);
-    await chrome.storage.local.remove(_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoActiveKey);
+    await chrome.storage.local.remove(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoActiveKey);
     return false;
 }
 async function sendStart(active, profile) {
@@ -314,30 +332,40 @@ async function sendStart(active, profile) {
     throw new Error('Automatic post tab did not finish loading');
 }
 async function startNextPostInternal() {
-    if (!(await (0,_spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.canStartSpoolCollection)()))
+    if (scanning || (0,_manager_Collector__WEBPACK_IMPORTED_MODULE_0__.throttled)())
+        return;
+    if (await (0,_manager_Collector__WEBPACK_IMPORTED_MODULE_0__.settingsPending)() && !(await updateAutoState(_spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_3__.prepareSpoolCollection)))
+        return;
+    if (!(await (0,_spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_3__.canStartSpoolCollection)()))
         return;
     if (await clearStaleActive())
         return;
     const { remaining, settings } = await updateAutoState(async () => {
         const stored = await chrome.storage.local.get([
-            _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey,
-            _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey,
+            _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey,
+            _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey,
             'fanboxSetting',
         ]);
-        const profiles = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey] || []);
-        const pending = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey] || []);
+        const profiles = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey] || []);
+        const pending = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey] || []);
         const remaining = pending.filter((item) => {
             const profile = profiles.find((value) => value.creatorId === item.creatorId);
-            return profile && (0,_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.matchesAutoFee)(profile, item.fee);
+            return profile && (0,_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.matchesAutoFee)(profile, item.fee);
         });
         if (remaining.length !== pending.length) {
-            await chrome.storage.local.set({ [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey]: remaining });
+            await chrome.storage.local.set({ [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey]: remaining });
         }
         return { remaining, settings: stored.fanboxSetting };
     });
     const task = remaining.find((item) => !item.retryAfter || item.retryAfter <= Date.now());
+    if ((!task || preferImport) && await (0,_manager_Collector__WEBPACK_IMPORTED_MODULE_0__.takeImportStep)()) {
+        preferImport = false;
+        startAgain = true;
+        return;
+    }
     if (!task)
         return;
+    preferImport = true;
     const currentSettings = settings;
     if (currentSettings?.saveToEagle) {
         try {
@@ -352,14 +380,14 @@ async function startNextPostInternal() {
     // a post, so disabling paid posts while waiting takes effect immediately.
     const next = await updateAutoState(async () => {
         const latest = await chrome.storage.local.get([
-            _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey,
-            _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey,
+            _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey,
+            _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey,
         ]);
-        const profile = (latest[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey] || []).find((item) => item.creatorId === task.creatorId);
-        const current = (latest[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey] || []).find((item) => item.postId === task.postId);
+        const profile = (latest[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey] || []).find((item) => item.creatorId === task.creatorId);
+        const current = (latest[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey] || []).find((item) => item.postId === task.postId);
         if (!profile ||
             !current ||
-            !(0,_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.matchesAutoFee)(profile, current.fee) ||
+            !(0,_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.matchesAutoFee)(profile, current.fee) ||
             (current.retryAfter && current.retryAfter > Date.now())) {
             startAgain = true;
             return;
@@ -375,7 +403,7 @@ async function startNextPostInternal() {
             task: current,
             startedAt: Date.now(),
         };
-        await chrome.storage.local.set({ [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoActiveKey]: active });
+        await chrome.storage.local.set({ [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoActiveKey]: active });
         return { active, profile };
     });
     if (!next)
@@ -386,16 +414,16 @@ async function startNextPostInternal() {
     }
     catch (error) {
         await chrome.tabs.remove(active.tabId).catch(() => { });
-        await chrome.storage.local.remove(_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoActiveKey);
-        const previousStatus = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey);
+        await chrome.storage.local.remove(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoActiveKey);
+        const previousStatus = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey);
         await chrome.storage.local.set({
-            [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey]: {
-                ...previousStatus[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey],
+            [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey]: {
+                ...previousStatus[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey],
                 lastError: `${profile.name}: ${error instanceof Error ? error.message : String(error)}`,
             },
         });
         console.error('Automatic FANBOX post could not start', error);
-        await (0,_Ntfy__WEBPACK_IMPORTED_MODULE_1__.notifyAutoPost)(task, false).catch((notificationError) => console.warn('Automatic FANBOX notification failed', notificationError));
+        await (0,_Ntfy__WEBPACK_IMPORTED_MODULE_2__.notifyAutoPost)(task, false).catch((notificationError) => console.warn('Automatic FANBOX notification failed', notificationError));
     }
 }
 async function startNextPost() {
@@ -409,20 +437,31 @@ async function startNextPost() {
     }
     finally {
         starting = false;
-        if (startAgain) {
+        if (scanDue && !checking) {
+            scanDue = false;
+            startAgain = false;
+            void runAutoCheck();
+        }
+        else if (startAgain) {
             startAgain = false;
             void startNextPost().catch((error) => console.error('Automatic FANBOX import failed', error));
         }
     }
 }
 async function runAutoCheck() {
-    if (checking)
+    if (checking || (0,_manager_Collector__WEBPACK_IMPORTED_MODULE_0__.throttled)())
         return;
+    if (starting) {
+        scanDue = true;
+        return;
+    }
     checking = true;
     try {
-        if (!(await (0,_spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.prepareSpoolCollection)()))
+        scanning = true;
+        if (!(await updateAutoState(_spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_3__.prepareSpoolCollection)))
             return;
         await scanProfiles();
+        scanning = false;
         await startNextPost();
     }
     catch (error) {
@@ -430,6 +469,7 @@ async function runAutoCheck() {
     }
     finally {
         checking = false;
+        scanning = false;
     }
 }
 async function finishPost(message) {
@@ -440,10 +480,10 @@ async function finishPost(message) {
             active.task.postId !== message.postId ||
             active.startedAt !== message.startedAt)
             return;
-        const stored = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey);
-        const pending = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey] || []);
+        const stored = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey);
+        const pending = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey] || []);
         await chrome.storage.local.set({
-            [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey]: message.success && !message.skipped
+            [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey]: message.success && !message.skipped
                 ? pending.filter((item) => item.postId !== message.postId)
                 : pending.map((item) => item.postId === message.postId
                     ? {
@@ -454,10 +494,10 @@ async function finishPost(message) {
                     }
                     : item),
         });
-        const previousStatus = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey);
-        const status = (previousStatus[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey] || {});
+        const previousStatus = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey);
+        const status = (previousStatus[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey] || {});
         await chrome.storage.local.set({
-            [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoStatusKey]: {
+            [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey]: {
                 ...status,
                 ...(message.skipped
                     ? {
@@ -472,7 +512,7 @@ async function finishPost(message) {
                         }),
             },
         });
-        await chrome.storage.local.remove(_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoActiveKey);
+        await chrome.storage.local.remove(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoActiveKey);
         return active;
     });
     if (!active)
@@ -480,33 +520,33 @@ async function finishPost(message) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     await chrome.tabs.remove(active.tabId).catch(() => { });
     if (!message.skipped) {
-        await (0,_Ntfy__WEBPACK_IMPORTED_MODULE_1__.notifyAutoPost)(active.task, message.success, message).catch((error) => console.warn('Automatic FANBOX notification failed', error));
+        await (0,_Ntfy__WEBPACK_IMPORTED_MODULE_2__.notifyAutoPost)(active.task, message.success, message).catch((error) => console.warn('Automatic FANBOX notification failed', error));
     }
     void startNextPost().catch((error) => console.error('Automatic FANBOX import failed', error));
 }
 async function retryRestrictedPosts(creatorId) {
     const count = await updateAutoState(async () => {
         const stored = await chrome.storage.local.get([
-            _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey,
-            _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey,
-            _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoActiveKey,
+            _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey,
+            _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey,
+            _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoActiveKey,
         ]);
-        const profiles = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey] || []);
+        const profiles = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey] || []);
         const profile = profiles.find((item) => item.creatorId === creatorId);
-        const active = stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoActiveKey];
+        const active = stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoActiveKey];
         let count = 0;
-        const pending = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey] || []).map((item) => {
+        const pending = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey] || []).map((item) => {
             if (item.creatorId === creatorId &&
                 item.restricted &&
                 profile &&
-                (0,_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.matchesAutoFee)(profile, item.fee) &&
+                (0,_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.matchesAutoFee)(profile, item.fee) &&
                 active?.task.postId !== item.postId) {
                 count++;
                 return { ...item, retryAfter: 0 };
             }
             return item;
         });
-        await chrome.storage.local.set({ [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey]: pending });
+        await chrome.storage.local.set({ [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey]: pending });
         return count;
     });
     void startNextPost().catch((error) => console.error('Automatic FANBOX retry failed', error));
@@ -515,27 +555,34 @@ async function retryRestrictedPosts(creatorId) {
 async function saveProfiles(profiles) {
     return updateAutoState(async () => {
         const stored = await chrome.storage.local.get([
-            _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey,
-            _AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey,
+            _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey,
+            _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey,
         ]);
-        const previous = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey] || []);
+        const previous = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey] || []);
         const next = profiles.map((profile) => ({
             ...profile,
             since: previous.find((item) => item.creatorId === profile.creatorId)?.since ??
                 Date.now(),
         }));
-        const pending = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey] || []).filter((item) => {
+        const pending = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey] || []).filter((item) => {
             const profile = next.find((value) => value.creatorId === item.creatorId);
-            return profile && (0,_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.matchesAutoFee)(profile, item.fee);
+            return profile && (0,_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.matchesAutoFee)(profile, item.fee);
         });
         await chrome.storage.local.set({
-            [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey]: next,
-            [_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey]: pending,
+            [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoProfilesKey]: next,
+            [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey]: pending,
         });
         return next;
     });
 }
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message.msg === 'auto_rate') {
+        void getActive().then(async (active) => {
+            if (active && _sender.tab?.id === active.tabId)
+                await (0,_manager_Collector__WEBPACK_IMPORTED_MODULE_0__.coolDown)();
+        }).catch(() => { }).finally(() => sendResponse({ ok: true }));
+        return true;
+    }
     if (message.msg === 'auto_result') {
         void finishPost(message).catch((error) => console.error('Automatic FANBOX result could not be saved', error));
     }
@@ -573,6 +620,11 @@ chrome.runtime.onStartup.addListener(() => {
     void ensureAlarm().then(runAutoCheck);
 });
 void ensureAlarm();
+// The minute alarm never launches a full new-post scan.
+(0,_manager_Collector__WEBPACK_IMPORTED_MODULE_0__.installImportAlarm)(async () => {
+    if (await (0,_manager_Collector__WEBPACK_IMPORTED_MODULE_0__.heartbeat)() && !checking)
+        await startNextPost();
+});
 
 
 /***/ },
@@ -773,7 +825,7 @@ class Eagle {
         }
         let response;
         try {
-            response = await fetch(url, { credentials: 'include' });
+            response = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(1800000) });
         }
         catch {
             throw new Error('Unable to download FANBOX file (network error)');
@@ -904,6 +956,7 @@ class Eagle {
     }
     async request(path, body) {
         const response = await fetch(`${this.apiURL}/${path}`, {
+            signal: AbortSignal.timeout(25000),
             method: body === undefined ? 'GET' : 'POST',
             headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
             body: body === undefined ? undefined : JSON.stringify(body),
@@ -927,6 +980,361 @@ const eagle = new Eagle();
 
 /***/ },
 
+/***/ "./src/ts/manager/Collector.ts"
+/*!*************************************!*\
+  !*** ./src/ts/manager/Collector.ts ***!
+  \*************************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   coolDown: () => (/* binding */ coolDown),
+/* harmony export */   heartbeat: () => (/* binding */ heartbeat),
+/* harmony export */   installImportAlarm: () => (/* binding */ installImportAlarm),
+/* harmony export */   matchesSource: () => (/* binding */ matchesSource),
+/* harmony export */   settingsPending: () => (/* binding */ settingsPending),
+/* harmony export */   takeImportStep: () => (/* binding */ takeImportStep),
+/* harmony export */   throttled: () => (/* binding */ throttled)
+/* harmony export */ });
+/* harmony import */ var _spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../spool/SpoolRuntime */ "./src/ts/spool/SpoolRuntime.ts");
+/* harmony import */ var _spool_SpoolClient__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ../spool/SpoolClient */ "./src/ts/spool/SpoolClient.ts");
+/* harmony import */ var _TotalDownload__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../TotalDownload */ "./src/ts/TotalDownload.ts");
+/* harmony import */ var _Protocol__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./Protocol */ "./src/ts/manager/Protocol.ts");
+
+
+
+
+const call = (verb, data) => (0,_spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_0__.spoolRequest)('/v1/import/' + verb, data);
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const alarm = 'fanboxImport';
+let backoff = 0;
+let failures = 0;
+let nextHeartbeat = 0;
+let revision = '';
+let nextFile = 0;
+const throttled = () => Date.now() < backoff;
+async function coolDown() {
+    backoff = Date.now() + 360000;
+    if (await enabled())
+        await call('rate', {});
+}
+async function enabled() {
+    return ((await (0,_spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_0__.localSpoolConfig)()).role === 'collector' &&
+        !!(await chrome.storage.local.get('spoolCollectionEnabled'))
+            .spoolCollectionEnabled);
+}
+function installImportAlarm(wake) {
+    chrome.alarms.onAlarm.addListener((event) => {
+        if (event.name === alarm)
+            void wake().catch(() => { });
+    });
+    void (0,_spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_0__.localSpoolConfig)()
+        .then(async (config) => {
+        if (config.role !== 'collector')
+            return;
+        if (!(await chrome.alarms.get(alarm)))
+            await chrome.alarms.create(alarm, { periodInMinutes: 1 });
+        await wake();
+    })
+        .catch(() => { });
+}
+async function heartbeat() {
+    if (!(await enabled()) || Date.now() < nextHeartbeat)
+        return false;
+    nextHeartbeat = Date.now() + 30000;
+    try {
+        const status = await call('heartbeat', {
+            protocol: 1,
+            version: chrome.runtime.getManifest().version,
+        });
+        if (status.protocol !== 1)
+            throw new Error();
+        backoff = status.waitUntil;
+        failures = 0;
+        revision = status.revision;
+        return true;
+    }
+    catch {
+        nextHeartbeat = Date.now() + Math.min(15, 2 ** failures++) * 60000;
+        return false;
+    }
+}
+async function settingsPending() {
+    return (revision &&
+        (await chrome.storage.local.get('spoolAppliedRevision'))
+            .spoolAppliedRevision !== revision);
+}
+const tabKey = 'fanboxImportTab';
+// FANBOX redirects a logged-out article to the author's subdomain.
+// Only recognize that same article for diagnosis and cleanup, never for intake.
+function redirected(ref, value) {
+    const match = /^https:\/\/www\.fanbox\.cc\/@([A-Za-z0-9_-]+)\/posts\/(\d+)\?pfdImport=/.exec(ref.url);
+    if (!value || !match)
+        return false;
+    const url = new URL(value);
+    return (url.origin === 'https://' + match[1].toLowerCase() + '.fanbox.cc' &&
+        url.pathname === '/posts/' + match[2] &&
+        (!url.search || url.search === new URL(ref.url).search));
+}
+async function ownTab(cleanup = false) {
+    const ref = (await chrome.storage.session.get(tabKey))[tabKey];
+    if (!ref)
+        return;
+    const tab = await chrome.tabs.get(ref.id).catch(() => undefined);
+    const value = tab?.pendingUrl || tab?.url;
+    if (value === ref.url || (cleanup && redirected(ref, value)))
+        return ref;
+}
+async function closeTab() {
+    const ref = await ownTab(true);
+    if (ref)
+        await chrome.tabs.remove(ref.id).catch(() => { });
+    await chrome.storage.session.remove(tabKey);
+}
+async function open(step) {
+    const address = step.op === 'collect'
+        ? (0,_Protocol__WEBPACK_IMPORTED_MODULE_3__.postURL)(step.request.profile.creatorId, step.postId)
+        : 'https://www.fanbox.cc/';
+    const current = await ownTab();
+    if (current?.url.startsWith(address + '?pfdImport='))
+        return current;
+    await closeTab();
+    const url = address + '?pfdImport=' + crypto.randomUUID();
+    const tab = await chrome.tabs.create({ url, active: false });
+    if (tab.id === undefined)
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_3__.Problem('page');
+    const ref = { url, id: tab.id };
+    await chrome.storage.session.set({ [tabKey]: ref });
+    return ref;
+}
+async function read(ref, step) {
+    for (let i = 0; i < 25; i++) {
+        const tab = await chrome.tabs.get(ref.id);
+        if (tab.status === 'complete' && redirected(ref, tab.url))
+            throw new _Protocol__WEBPACK_IMPORTED_MODULE_3__.Problem('auth');
+        if (tab.status === 'complete' && tab.url === ref.url) {
+            let timer;
+            let reset;
+            const timeout = new Promise((_, reject) => {
+                reset = () => {
+                    clearTimeout(timer);
+                    timer = setTimeout(() => reject(new _Protocol__WEBPACK_IMPORTED_MODULE_3__.Problem('timeout')), 70000);
+                };
+                reset();
+            });
+            const onProgress = (message, sender, reply) => {
+                if (message.msg !== 'manager_read_progress' ||
+                    message.lease !== step.lease ||
+                    sender.tab?.id !== ref.id ||
+                    sender.frameId !== 0 ||
+                    sender.url !== ref.url)
+                    return false;
+                void call('touch', { id: step.request.id, lease: step.lease })
+                    .then(({ pause }) => {
+                    reset();
+                    reply({ accepted: !pause });
+                })
+                    .catch(() => reply({ accepted: false }));
+                return true;
+            };
+            chrome.runtime.onMessage.addListener(onProgress);
+            const value = await Promise.race([
+                chrome.tabs.sendMessage(ref.id, { msg: 'manager_read', step }, { frameId: 0 }),
+                timeout,
+            ]).finally(() => {
+                clearTimeout(timer);
+                chrome.runtime.onMessage.removeListener(onProgress);
+            });
+            if (!value)
+                throw new _Protocol__WEBPACK_IMPORTED_MODULE_3__.Problem('invalid');
+            if (value.error)
+                throw new _Protocol__WEBPACK_IMPORTED_MODULE_3__.Problem(value.error);
+            return value;
+        }
+        await delay(1000);
+    }
+    throw new _Protocol__WEBPACK_IMPORTED_MODULE_3__.Problem('timeout');
+}
+function matchesSource(step, expected, file) {
+    return (file.postId === step.postId &&
+        file.fileId === expected.file_id &&
+        file.registration.website ===
+            (0,_Protocol__WEBPACK_IMPORTED_MODULE_3__.postURL)(step.request.profile.creatorId, step.postId) &&
+        file.registration.fileName === expected.name &&
+        (expected.size === null || file.expectedSize === expected.size));
+}
+async function collect(step, ref, sources, failed) {
+    const token = { id: step.request.id, lease: step.lease };
+    const stored = await chrome.storage.local.get('fanboxSetting');
+    const config = stored.fanboxSetting;
+    for (const expected of step.files) {
+        const file = sources.find((f) => f.fileId === expected.file_id);
+        if (!file || !matchesSource(step, expected, file)) {
+            failed[expected.file_id] = 'changed';
+            continue;
+        }
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            const until = Math.max(nextFile, Date.now() + (attempt - 1) * 3000);
+            while (until > Date.now()) {
+                await delay(Math.min(15000, until - Date.now()));
+                if (until > Date.now() && (await call('touch', token)).pause)
+                    return;
+            }
+            if (!(await enabled()) || (await ownTab())?.url !== ref.url)
+                throw new _Protocol__WEBPACK_IMPORTED_MODULE_3__.Problem('changed');
+            const touch = (bytes) => call('touch', { ...token, fileId: file.fileId, bytes });
+            if ((await touch(0)).pause)
+                return;
+            let last = Date.now();
+            try {
+                const remaining = config.totalDownloadLimitSwitch
+                    ? config.totalDownloadLimitByte - (await _TotalDownload__WEBPACK_IMPORTED_MODULE_2__.totalDownload.today())
+                    : Infinity;
+                await (0,_spool_SpoolClient__WEBPACK_IMPORTED_MODULE_1__.saveSpoolFile)(file, async (bytes) => {
+                    _TotalDownload__WEBPACK_IMPORTED_MODULE_2__.totalDownload.addDownload(bytes);
+                    await (0,_spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_0__.notifySpoolAuthentication)(false);
+                }, {
+                    remaining,
+                    progress: async (bytes) => {
+                        if (Date.now() - last >= 10000) {
+                            await touch(bytes);
+                            last = Date.now();
+                        }
+                    },
+                });
+                nextFile = Date.now() + Math.max(0, config.downloadInterval || 0) * 1000;
+                break;
+            }
+            catch (error) {
+                if (error instanceof _spool_SpoolClient__WEBPACK_IMPORTED_MODULE_1__.SpoolAuthError)
+                    throw new _Protocol__WEBPACK_IMPORTED_MODULE_3__.Problem('auth');
+                const issue = error instanceof _spool_SpoolClient__WEBPACK_IMPORTED_MODULE_1__.TransferError
+                    ? error.issue
+                    : (0,_Protocol__WEBPACK_IMPORTED_MODULE_3__.classify)(error) === 'timeout'
+                        ? 'timeout'
+                        : 'transfer';
+                if (['capacity', 'rate', 'daily'].includes(issue))
+                    throw new _Protocol__WEBPACK_IMPORTED_MODULE_3__.Problem(issue);
+                if (attempt === 3 || issue === 'missing') {
+                    failed[file.fileId] = issue;
+                    break;
+                }
+            }
+        }
+    }
+}
+// Called under the same scheduler lock as a normal automatic post.
+async function takeImportStep() {
+    if (throttled() || !(await enabled()))
+        return false;
+    const step = (await call('claim', {}));
+    if (!step.lease) {
+        await closeTab();
+        return false;
+    }
+    let result;
+    const failures = {};
+    try {
+        const ref = await open(step);
+        if (step.op === 'collect') {
+            // Save selected media before requesting paged comments. Failure of the text
+            // request cannot discard completed attachments or prevent their transfer.
+            const isText = (file) => file.file_id.startsWith('file:text-');
+            const groups = step.preferences?.saveComment
+                ? [step.files.filter((f) => !isText(f)), step.files.filter(isText)]
+                : [step.files];
+            for (const files of groups) {
+                if (!files.length)
+                    continue;
+                if ((await call('touch', { id: step.request.id, lease: step.lease }))
+                    .pause)
+                    break;
+                const part = { ...step, files };
+                const data = await read(ref, part);
+                await collect(part, ref, data.sources, failures);
+            }
+            result = { failures };
+        }
+        else {
+            const data = await read(ref, step);
+            if (step.op === 'list') {
+                const { posts, end, anchor, restart } = data;
+                result = { posts, end, anchor, restart };
+            }
+            else {
+                const { state, published, files } = data;
+                result = { state, published, files };
+            }
+        }
+    }
+    catch (error) {
+        const issue = (0,_Protocol__WEBPACK_IMPORTED_MODULE_3__.classify)(error);
+        if (issue === 'auth')
+            await (0,_spool_SpoolRuntime__WEBPACK_IMPORTED_MODULE_0__.notifySpoolAuthentication)(true);
+        if (issue === 'rate')
+            backoff = Date.now() + 360000;
+        result = { error: issue, ...(step.op === 'collect' ? { failures } : {}) };
+        await closeTab();
+    }
+    finally {
+        if (step.op === 'collect')
+            await closeTab();
+    }
+    // If the response is lost, the lease expires. Never report again against a new lease.
+    await call('report', { id: step.request.id, lease: step.lease, ...result });
+    return true;
+}
+
+
+/***/ },
+
+/***/ "./src/ts/manager/Protocol.ts"
+/*!************************************!*\
+  !*** ./src/ts/manager/Protocol.ts ***!
+  \************************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   Problem: () => (/* binding */ Problem),
+/* harmony export */   classify: () => (/* binding */ classify),
+/* harmony export */   postURL: () => (/* binding */ postURL),
+/* harmony export */   withinRange: () => (/* binding */ withinRange)
+/* harmony export */ });
+class Problem extends Error {
+    issue;
+    constructor(issue) {
+        super(issue);
+        this.issue = issue;
+    }
+}
+function classify(error) {
+    if (error instanceof Problem)
+        return error.issue;
+    const e = error;
+    if (e?.status === 429)
+        return 'rate';
+    if (e?.status === 401 || e?.status === 403)
+        return 'auth';
+    if (e?.status === 404 || e?.status === 410)
+        return 'missing';
+    if (e?.name === 'TimeoutError' || e?.error?.name === 'TimeoutError')
+        return 'timeout';
+    return 'network';
+}
+function postURL(creator, post) {
+    return ('https://www.fanbox.cc/@' +
+        encodeURIComponent(creator) +
+        '/posts/' +
+        encodeURIComponent(post));
+}
+function withinRange(spec, time) {
+    return spec.scope !== 'range' || (time >= spec.from && time < spec.until);
+}
+
+
+/***/ },
+
 /***/ "./src/ts/spool/SpoolBackground.ts"
 /*!*****************************************!*\
   !*** ./src/ts/spool/SpoolBackground.ts ***!
@@ -934,14 +1342,61 @@ const eagle = new Eagle();
 (__unused_webpack_module, __webpack_exports__, __webpack_require__) {
 
 __webpack_require__.r(__webpack_exports__);
-/* harmony import */ var _SpoolClient__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./SpoolClient */ "./src/ts/spool/SpoolClient.ts");
-/* harmony import */ var _SpoolRuntime__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./SpoolRuntime */ "./src/ts/spool/SpoolRuntime.ts");
-/* harmony import */ var _TotalDownload__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../TotalDownload */ "./src/ts/TotalDownload.ts");
+/* harmony import */ var _manager_Collector__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../manager/Collector */ "./src/ts/manager/Collector.ts");
+/* harmony import */ var _SpoolClient__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./SpoolClient */ "./src/ts/spool/SpoolClient.ts");
+/* harmony import */ var _SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./SpoolRuntime */ "./src/ts/spool/SpoolRuntime.ts");
+/* harmony import */ var _TotalDownload__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ../TotalDownload */ "./src/ts/TotalDownload.ts");
 
 
 
+
+let sync = Promise.resolve();
+async function syncAuthor(id) {
+    const job = await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.spoolRequest)('/v1/import/dashboard', { id }, true);
+    if (job.spec.watch === 'keep' || !job.confirmed)
+        return;
+    const remote = await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.spoolRequest)('/v1/config', undefined, true);
+    const latest = remote.value.profiles.find((p) => p.creatorId === job.creator);
+    const { autoCreatorProfiles } = await chrome.storage.local.get('autoCreatorProfiles');
+    const list = (autoCreatorProfiles || []);
+    const i = list.findIndex(p => p.creatorId === job.creator);
+    if (latest) {
+        const rule = remote.rules[job.creator];
+        const profile = { ...latest, since: list[i]?.since ?? rule?.since ?? job.confirmed, kinds: rule?.kinds };
+        if (i < 0)
+            list.push(profile);
+        else
+            list[i] = profile;
+    }
+    else if (i >= 0)
+        list.splice(i, 1);
+    await chrome.storage.local.set({ autoCreatorProfiles: list });
+}
+async function command(verb, body) {
+    const manager = (await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.localSpoolConfig)()).role === 'manager';
+    if (verb === 'role')
+        return { manager, version: chrome.runtime.getManifest().version };
+    if (!manager)
+        throw new Error('管理用の拡張で開いてください');
+    if (verb === 'check' && typeof body?.receipt === 'string' && /^[a-f0-9]{64}$/.test(body.receipt)) {
+        return (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.spoolRequest)('/v1/held/' + body.receipt + '/check', {}, true);
+    }
+    if (!['dashboard', 'preview', 'action', 'issues'].includes(verb))
+        throw new Error('操作を確認してください');
+    const result = await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.spoolRequest)('/v1/import/' + verb, body, true);
+    if (verb === 'action' && body.action === 'confirm') {
+        sync = sync.catch(() => { }).then(() => syncAuthor(result.id));
+        try {
+            await sync;
+        }
+        catch {
+            return { ...result, localPending: true };
+        }
+    }
+    return result;
+}
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (!['spool_proof_save', 'spool_proof_options', 'spool_save', 'spool_apply', 'spool_status', 'spool_resubmit'].includes(message?.msg))
+    if (!['manager_command', 'spool_proof_save', 'spool_proof_options', 'spool_save', 'spool_apply', 'spool_status', 'spool_resubmit'].includes(message?.msg))
         return false;
     let source;
     try {
@@ -954,6 +1409,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     catch {
         return false;
     }
+    if (message.msg === 'manager_command') {
+        void command(message.verb, message.body).then(result => sendResponse({ result }))
+            .catch(error => sendResponse({ error: error instanceof Error && /^[ぁ-んァ-ン一-龠]/.test(error.message)
+                ? error.message : 'ミニPCから応答を確認できません。再送前に依頼履歴を確認してください。' }));
+        return true;
+    }
     if (message.msg === 'spool_proof_options') {
         void chrome.runtime.openOptionsPage();
         return false;
@@ -961,21 +1422,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (['spool_apply', 'spool_status', 'spool_resubmit'].includes(message.msg)) {
         const action = async () => {
             if (message.msg === 'spool_status')
-                return (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_1__.spoolRequest)('/v1/status', undefined, true);
+                return (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.spoolRequest)('/v1/status', undefined, true);
             if (message.msg === 'spool_resubmit') {
                 if (!/^[a-f0-9]{64}$/.test(message.receiptId) || message.confirmNotRegistered !== true)
                     throw new Error('登録されていないことの確認が必要です');
-                return (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_1__.spoolRequest)(`/v1/held/${message.receiptId}/resubmit`, { confirmNotRegistered: true }, true);
+                return (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.spoolRequest)(`/v1/held/${message.receiptId}/resubmit`, { confirmNotRegistered: true }, true);
             }
             const stored = await chrome.storage.local.get(['fanboxSetting', 'autoCreatorProfiles']);
             const localSettings = (stored.fanboxSetting || {});
             const settings = {};
-            for (const key of _SpoolRuntime__WEBPACK_IMPORTED_MODULE_1__.acquisitionKeys)
+            for (const key of _SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.acquisitionKeys)
                 if (key in localSettings)
                     settings[key] = localSettings[key];
             const profiles = (stored.autoCreatorProfiles || []).map(({ creatorId, name, free, pay, minFee, maxFee }) => ({ creatorId, name, free, pay, minFee, maxFee }));
-            const applied = await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_1__.spoolRequest)('/v1/config', { settings, profiles }, true);
-            const readback = await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_1__.spoolRequest)('/v1/config', undefined, true);
+            if (message.confirmAll !== true || (message.expected !== null && typeof message.expected !== 'string'))
+                throw new Error('一括反映の確認が必要です');
+            const applied = await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.spoolRequest)('/v1/config', { expected: message.expected, value: { settings, profiles } }, true);
+            const readback = await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.spoolRequest)('/v1/config', undefined, true);
             if (!applied.revision || applied.revision !== readback.revision)
                 throw new Error('設定の読み戻しが一致しません。もう一度確認してください');
             return readback;
@@ -991,15 +1454,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     const save = async () => {
         if (message.msg !== 'spool_save')
-            return (0,_SpoolClient__WEBPACK_IMPORTED_MODULE_0__.saveProofFile)(file);
-        if ((await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_1__.localSpoolConfig)()).role !== 'collector' ||
+            return (0,_SpoolClient__WEBPACK_IMPORTED_MODULE_1__.saveProofFile)(file);
+        if ((await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.localSpoolConfig)()).role !== 'collector' ||
             !(await chrome.storage.local.get('spoolCollectionEnabled')).spoolCollectionEnabled)
             throw new Error('この専用環境の収集は停止中です');
         if (typeof message.id !== 'string' || !Number.isSafeInteger(message.taskBatch) || typeof message.originalURL !== 'string')
             throw new Error('保存タスクの情報が不正です');
-        const receipt = await (0,_SpoolClient__WEBPACK_IMPORTED_MODULE_0__.saveSpoolFile)(file, async (bytes) => {
-            _TotalDownload__WEBPACK_IMPORTED_MODULE_2__.totalDownload.addDownload(bytes);
-            await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_1__.notifySpoolAuthentication)(false);
+        const receipt = await (0,_SpoolClient__WEBPACK_IMPORTED_MODULE_1__.saveSpoolFile)(file, async (bytes) => {
+            _TotalDownload__WEBPACK_IMPORTED_MODULE_3__.totalDownload.addDownload(bytes);
+            await (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.notifySpoolAuthentication)(false);
         });
         await chrome.tabs.sendMessage(sender.tab.id, {
             msg: 'downloaded', data: { url: message.originalURL, id: message.id, tabId: sender.tab.id,
@@ -1010,8 +1473,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void save()
         .then((receipt) => sendResponse({ receipt }))
         .catch((error) => {
-        if (error instanceof _SpoolClient__WEBPACK_IMPORTED_MODULE_0__.SpoolAuthError)
-            void (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_1__.notifySpoolAuthentication)(true);
+        if (error instanceof _SpoolClient__WEBPACK_IMPORTED_MODULE_1__.SpoolAuthError)
+            void (0,_SpoolRuntime__WEBPACK_IMPORTED_MODULE_2__.notifySpoolAuthentication)(true);
+        if (error?.issue === 'rate')
+            void (0,_manager_Collector__WEBPACK_IMPORTED_MODULE_0__.coolDown)().catch(() => { });
         sendResponse({ error: error instanceof Error ? error.message : '保存に失敗しました' });
     });
     return true;
@@ -1029,9 +1494,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   SpoolAuthError: () => (/* binding */ SpoolAuthError),
+/* harmony export */   TransferError: () => (/* binding */ TransferError),
 /* harmony export */   saveProofFile: () => (/* binding */ saveProofFile),
 /* harmony export */   saveSpoolFile: () => (/* binding */ saveSpoolFile)
 /* harmony export */ });
+class TransferError extends Error {
+    issue;
+    constructor(issue) {
+        super(({ rate: 'FANBOXのアクセス制限', timeout: '転送が停止しました', capacity: '空き容量不足',
+            daily: '日次上限に到達しました', missing: 'ファイルがありません' })[issue]);
+        this.issue = issue;
+    }
+}
 class SpoolAuthError extends Error {
     constructor() { super('FANBOXの認証と閲覧権限を専用ブラウザで確認してください'); }
 }
@@ -1078,16 +1552,25 @@ async function saveProofFile(file) {
     return saveFile(file);
 }
 let queued = Promise.resolve();
-function saveSpoolFile(file, authenticated) {
-    const result = queued.then(() => saveFile(file, true, authenticated));
+function saveSpoolFile(file, authenticated, watch) {
+    const result = queued.then(() => saveFile(file, true, authenticated, watch));
     queued = result.catch(() => { });
     return result;
 }
-async function saveFile(file, production = false, authenticated) {
+async function saveFile(file, production = false, authenticated, watch) {
     validateFile(file, production);
     const limit = production ? 2 ** 40 : maxSize;
     if (saving)
         throw new Error('ほかの保存実証が進行中です');
+    let timer;
+    const idle = watch ? new AbortController() : undefined;
+    const resetIdle = () => {
+        if (!idle)
+            return;
+        if (timer !== undefined)
+            clearTimeout(timer);
+        timer = setTimeout(() => idle.abort(new TransferError('timeout')), 60000);
+    };
     saving = true;
     try {
         const config = await chrome.storage.local.get('spoolProofToken');
@@ -1127,6 +1610,8 @@ async function saveFile(file, production = false, authenticated) {
                 signal: AbortSignal.timeout(25000),
             });
             if (!response.ok) {
+                if (production && response.status === 507)
+                    throw new TransferError('capacity');
                 // Do not echo response bodies or authenticated source URLs into logs.
                 throw new Error(`補助サービスへの保存に失敗しました（HTTP ${response.status}）`);
             }
@@ -1140,9 +1625,17 @@ async function saveFile(file, production = false, authenticated) {
             session.chunkSize !== chunkSize || (production ? session.maxSize !== limit : session.maxSize < limit)) {
             throw new Error('補助サービスの受付応答が不正です');
         }
+        if (watch && (watch.remaining <= 0 || (file.expectedSize ?? 0) > watch.remaining))
+            throw new TransferError('daily');
+        resetIdle();
+        const deadline = AbortSignal.timeout(production ? 1800000 : 240000);
         const response = await fetch(sourceURL, {
-            credentials: 'include', redirect: 'error', signal: AbortSignal.timeout(production ? 1800000 : 240000),
+            credentials: 'include', redirect: 'error', signal: idle ? AbortSignal.any([deadline, idle.signal]) : deadline,
         });
+        if (production && response.status === 429)
+            throw new TransferError('rate');
+        if (production && [404, 410].includes(response.status))
+            throw new TransferError('missing');
         if (production && [401, 403].includes(response.status))
             throw new SpoolAuthError();
         if (!response.ok || !response.body) {
@@ -1162,6 +1655,10 @@ async function saveFile(file, production = false, authenticated) {
             await response.body.cancel();
             throw new Error('FANBOXファイルのサイズが実証の条件と一致しません');
         }
+        if (watch && contentLength !== null && contentLength > watch.remaining) {
+            await response.body.cancel();
+            throw new TransferError('daily');
+        }
         const reader = response.body.getReader();
         let size = 0;
         try {
@@ -1175,10 +1672,15 @@ async function saveFile(file, production = false, authenticated) {
                         (file.expectedSize !== null && size + bytes.length > file.expectedSize)) {
                         throw new Error('ファイルサイズが実証の上限を超えました');
                     }
+                    if (watch && size + bytes.length > watch.remaining)
+                        throw new TransferError('daily');
                     const accepted = await request(`/v1/uploads/${session.uploadId}`, bytes, size);
                     if (accepted.offset !== size + bytes.length)
                         throw new Error('転送位置の確認に失敗しました');
                     size += bytes.length;
+                    resetIdle();
+                    if (watch)
+                        await watch.progress(size);
                 }
             }
         }
@@ -1194,6 +1696,8 @@ async function saveFile(file, production = false, authenticated) {
         return receipt;
     }
     finally {
+        if (timer !== undefined)
+            clearTimeout(timer);
         saving = false;
     }
 }
@@ -1256,6 +1760,10 @@ async function spoolRequest(path, body, remote = false) {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(25000),
     });
+    if (response.status === 409)
+        throw new Error('設定か依頼の状態が変わりました。最新の状態を確認してください');
+    if (response.status === 503)
+        throw new Error('専用ブラウザが未応答です。起動と収集設定を確認してください');
     if (!response.ok)
         throw new Error(`補助サービスへの接続に失敗しました（HTTP ${response.status}）`);
     return response.json();
@@ -1274,22 +1782,31 @@ async function prepareSpoolCollection() {
     if (!configuration.value || !configuration.revision)
         return false;
     {
-        const current = await chrome.storage.local.get(['spoolAppliedRevision', 'fanboxSetting', _auto_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey]);
+        const current = await chrome.storage.local.get(['spoolAppliedRevision', 'fanboxSetting', _auto_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey, _auto_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey]);
         const currentSettings = (current.fanboxSetting || {});
         if (current.spoolAppliedRevision !== configuration.revision || !currentSettings.saveToSpool || currentSettings.saveToEagle) {
             const previous = (current[_auto_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey] || []);
-            const profiles = configuration.value.profiles.map((profile) => ({
-                ...profile, since: previous.find(item => item.creatorId === profile.creatorId)?.since ?? Date.now(),
-            }));
+            const reset = new Set();
+            const profiles = configuration.value.profiles.map((profile) => {
+                const rule = configuration.rules?.[profile.creatorId];
+                const old = previous.find(item => item.creatorId === profile.creatorId);
+                const restarted = rule?.since && rule.since !== old?.watchStart;
+                if (restarted)
+                    reset.add(profile.creatorId);
+                return { ...profile, ...(rule ? { kinds: rule.kinds, watchStart: rule.since } : {}),
+                    since: restarted ? rule.since : old?.since ?? Date.now() };
+            });
             const filtered = {};
             for (const key of acquisitionKeys) {
                 if (key in configuration.value.settings)
                     filtered[key] = configuration.value.settings[key];
             }
-            // Do not write pending posts, active tasks, download history or queue state.
+            // A re-enabled subscription starts a new generation even if Chrome missed the stop.
+            const pending = (current[_auto_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey] || []);
             await chrome.storage.local.set({
                 fanboxSetting: { ...currentSettings, ...filtered, saveToEagle: false, saveToSpool: true },
                 [_auto_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoProfilesKey]: profiles, spoolAppliedRevision: configuration.revision,
+                ...(reset.size ? { [_auto_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.autoPendingKey]: pending.filter(post => !reset.has(post.creatorId)) } : {}),
             });
         }
     }
@@ -1460,6 +1977,7 @@ async function handleDownloadMessage(msg, sender) {
             uuid: false,
             size: -1,
             source: 'eagle',
+            taskBatch: msg.taskBatch,
             recordKey: msg.recordKey,
         };
         if (msg.msg === 'eagle_error') {

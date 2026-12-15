@@ -11,11 +11,13 @@
 
 import './UnifiedURL'
 import './auto/AutoScanner'
+import './manager/Reader'
 import './ListenPageSwitch'
 import './PageType'
 import './CenterPanel'
 import './setting/Form'
 import './spool/SpoolProof'
+import './manager/ManagerPanel'
 import './InitPage'
 import './QuickCrawl'
 import './Tip'

@@ -32,8 +32,10 @@ def verify_file(path, job):
 
 def validate_spec(spec, post_id):
     required = {'fileName', 'website', 'tags'}
-    if not isinstance(spec, dict) or not required <= spec.keys() or not spec.keys() <= required | {'imageIndex'}:
+    if not isinstance(spec, dict) or not required <= spec.keys() or not spec.keys() <= required | {'imageIndex','quality'}:
         raise ValueError('Invalid registration information')
+    if 'quality' in spec and ('imageIndex' not in spec or spec['quality'] not in ('original','thumbnail')):
+        raise ValueError('Invalid image quality')
     if 'imageIndex' in spec and (type(spec['imageIndex']) is not int or spec['imageIndex'] < 0):
         raise ValueError('Invalid image index')
     name, website, tags = (spec[key] for key in ('fileName', 'website', 'tags'))
@@ -220,6 +222,27 @@ class Queue:
             self.change(key, state='checking', reason='post_outcome_unknown')
         else:
             self.change(key, state='checking', reason=None)
+
+    def reconcile(self, key):
+        job = self.job(key)
+        if job is None or job['state'] != 'held':
+            raise ValueError('Only held items can be checked')
+        if job['intent']:
+            self.check(job)
+        else:
+            try:
+                verify_file(self.objects/(key+'.bin'), job)
+                payload, library = self.client.prepare(job['spec'], Path(job['spec']['fileName']), create=False)
+                existing = self.client.find(payload)
+                if len(existing) != 1:
+                    raise Held('ambiguous_duplicate' if existing else 'registration_unconfirmed')
+                self.client.verify(existing[0], job, payload, library)
+                self.mark_done(job, existing[0])
+            except (Unavailable, OSError):
+                self.change(key, reason='destination_unavailable')
+            except Held as error:
+                self.change(key, reason=str(error))
+        return self.job(key)['state']
 
     def resubmit(self, key, confirm_not_registered):
         job = self.job(key)

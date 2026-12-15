@@ -17,7 +17,19 @@ export interface SavedReceipt {
 }
 
 export interface SpoolFile extends ProofFile {
-  registration: { fileName: string; website: string; tags: string[]; imageIndex?: number }
+  registration: { fileName: string; website: string; tags: string[]; imageIndex?: number; quality?: string }
+}
+
+export class TransferError extends Error {
+  constructor(readonly issue: 'rate' | 'timeout' | 'capacity' | 'daily' | 'missing') {
+    super(({ rate: 'FANBOXのアクセス制限', timeout: '転送が停止しました', capacity: '空き容量不足',
+      daily: '日次上限に到達しました', missing: 'ファイルがありません' })[issue])
+  }
+}
+
+export interface TransferWatch {
+  remaining: number
+  progress: (bytes: number) => Promise<void>
 }
 
 export class SpoolAuthError extends Error {
@@ -71,16 +83,23 @@ export async function saveProofFile(file: ProofFile): Promise<SavedReceipt> {
 }
 
 let queued: Promise<unknown> = Promise.resolve()
-export function saveSpoolFile(file: SpoolFile, authenticated?: (bytes: number) => Promise<void>): Promise<SavedReceipt> {
-  const result = queued.then(() => saveFile(file, true, authenticated))
+export function saveSpoolFile(file: SpoolFile, authenticated?: (bytes: number) => Promise<void>, watch?: TransferWatch): Promise<SavedReceipt> {
+  const result = queued.then(() => saveFile(file, true, authenticated, watch))
   queued = result.catch(() => {})
   return result
 }
 
-async function saveFile(file: ProofFile | SpoolFile, production = false, authenticated?: (bytes: number) => Promise<void>): Promise<SavedReceipt> {
+async function saveFile(file: ProofFile | SpoolFile, production = false, authenticated?: (bytes: number) => Promise<void>, watch?: TransferWatch): Promise<SavedReceipt> {
   validateFile(file, production)
   const limit = production ? 2 ** 40 : maxSize
   if (saving) throw new Error('ほかの保存実証が進行中です')
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const idle = watch ? new AbortController() : undefined
+  const resetIdle = () => {
+    if (!idle) return
+    if (timer !== undefined) clearTimeout(timer)
+    timer = setTimeout(() => idle.abort(new TransferError('timeout')), 60000)
+  }
   saving = true
   try {
     const config = await chrome.storage.local.get('spoolProofToken')
@@ -118,6 +137,7 @@ async function saveFile(file: ProofFile | SpoolFile, production = false, authent
         signal: AbortSignal.timeout(25000),
       })
       if (!response.ok) {
+        if (production && response.status === 507) throw new TransferError('capacity')
         // Do not echo response bodies or authenticated source URLs into logs.
         throw new Error(`補助サービスへの保存に失敗しました（HTTP ${response.status}）`)
       }
@@ -130,9 +150,15 @@ async function saveFile(file: ProofFile | SpoolFile, production = false, authent
         session.chunkSize !== chunkSize || (production ? session.maxSize !== limit : session.maxSize < limit)) {
       throw new Error('補助サービスの受付応答が不正です')
     }
+    if (watch && (watch.remaining <= 0 || (file.expectedSize ?? 0) > watch.remaining))
+      throw new TransferError('daily')
+    resetIdle()
+    const deadline = AbortSignal.timeout(production ? 1800000 : 240000)
     const response = await fetch(sourceURL, {
-      credentials: 'include', redirect: 'error', signal: AbortSignal.timeout(production ? 1800000 : 240000),
+      credentials: 'include', redirect: 'error', signal: idle ? AbortSignal.any([deadline, idle.signal]) : deadline,
     })
+    if (production && response.status === 429) throw new TransferError('rate')
+    if (production && [404,410].includes(response.status)) throw new TransferError('missing')
     if (production && [401,403].includes(response.status)) throw new SpoolAuthError()
     if (!response.ok || !response.body) {
       throw new Error(`FANBOXファイルを取得できませんでした（HTTP ${response.status}）`)
@@ -150,6 +176,10 @@ async function saveFile(file: ProofFile | SpoolFile, production = false, authent
       await response.body.cancel()
       throw new Error('FANBOXファイルのサイズが実証の条件と一致しません')
     }
+    if (watch && contentLength !== null && contentLength > watch.remaining) {
+      await response.body.cancel()
+      throw new TransferError('daily')
+    }
     const reader = response.body.getReader()
     let size = 0
     try {
@@ -162,9 +192,12 @@ async function saveFile(file: ProofFile | SpoolFile, production = false, authent
               (file.expectedSize !== null && size + bytes.length > file.expectedSize)) {
             throw new Error('ファイルサイズが実証の上限を超えました')
           }
+          if (watch && size + bytes.length > watch.remaining) throw new TransferError('daily')
           const accepted = await request(`/v1/uploads/${session.uploadId}`, bytes, size)
           if (accepted.offset !== size + bytes.length) throw new Error('転送位置の確認に失敗しました')
           size += bytes.length
+          resetIdle()
+          if (watch) await watch.progress(size)
         }
       }
     } finally {
@@ -178,6 +211,7 @@ async function saveFile(file: ProofFile | SpoolFile, production = false, authent
     await authenticated?.(size).catch(() => {})
     return receipt
   } finally {
+    if (timer !== undefined) clearTimeout(timer)
     saving = false
   }
 }

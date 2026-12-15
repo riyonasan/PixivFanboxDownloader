@@ -5,9 +5,9 @@ import { Tools } from './Tools'
 import { DateFormat } from './utils/DateFormat'
 
 class RenderCommentsHtml {
-  public async render(data: PostBody) {
+  public async render(data: PostBody, prefs = settings) {
     if (
-      !settings.saveComment ||
+      !prefs.saveComment ||
       !data.commentList ||
       data.commentList.items.length === 0
     ) {

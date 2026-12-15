@@ -58,6 +58,11 @@ class TotalDownload {
     return `${year}-${month}-${day}`
   }
 
+  public async today() {
+    if (!Object.keys(this.data).length) await this.restore()
+    return this.data[this.getDate()] || 0
+  }
+
   // 添加下载量
   public addDownload(bytes: number) {
     const date = this.getDate()

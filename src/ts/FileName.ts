@@ -27,25 +27,25 @@ class FileName {
   }
 
   // 生成 {index} 标记的值
-  private createIndex(data: Result) {
+  private createIndex(data: Result, prefs: typeof settings) {
     let index = data.index.toString()
     // 处理在前面填充 0 的情况
-    return settings.zeroPadding
-      ? index.padStart(settings.zeroPaddingLength, '0')
+    return prefs.zeroPadding
+      ? index.padStart(prefs.zeroPaddingLength, '0')
       : index
   }
 
-  private getNameRule(data: Result) {
+  private getNameRule(data: Result, prefs: typeof settings) {
     if (Config.fileType.image.includes(data.ext.toLowerCase())) {
-      return settings.userSetName || Config.defaultNameRule
+      return prefs.userSetName || Config.defaultNameRule
     } else {
-      return settings.nameruleForNonImages || Config.defaultNameRuleForNonImages
+      return prefs.nameruleForNonImages || Config.defaultNameRuleForNonImages
     }
   }
 
   // 生成文件名，传入参数为图片信息
-  public getFileName(data: Result) {
-    let result = this.getNameRule(data)
+  public getFileName(data: Result, prefs = settings, taskDate = store.date) {
+    let result = this.getNameRule(data, prefs)
 
     // 配置所有命名标记
     const cfg = {
@@ -70,7 +70,7 @@ class FileName {
         safe: false,
       },
       '{index}': {
-        value: this.createIndex(data),
+        value: this.createIndex(data, prefs),
         safe: false,
       },
       '{tags}': {
@@ -78,11 +78,11 @@ class FileName {
         safe: false,
       },
       '{date}': {
-        value: DateFormat.format(data.date, settings.dateFormat),
+        value: DateFormat.format(data.date, prefs.dateFormat),
         safe: false,
       },
       '{task_date}': {
-        value: DateFormat.format(store.date, settings.dateFormat),
+        value: DateFormat.format(taskDate, prefs.dateFormat),
         prefix: '',
         safe: false,
       },

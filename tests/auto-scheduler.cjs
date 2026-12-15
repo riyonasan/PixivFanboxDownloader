@@ -149,6 +149,10 @@ function harness(initial = {}) {
           canStartSpoolCollection: async () => true,
           prepareSpoolCollection: async () => true,
         }
+      if (name === '../manager/Collector') return {
+        installImportAlarm() {}, coolDown:async()=>{h.throttled=true}, throttled: () => h.throttled, settingsPending: async () => false,
+        takeImportStep: async () => h.takeImportStep ? h.takeImportStep() : false,
+      }
       if (name === './Ntfy')
         return {
           notifyAutoPost: async (...args) => notifications.push(copy(args)),
@@ -168,9 +172,9 @@ function harness(initial = {}) {
     async settle() {
       await new Promise((resolve) => setImmediate(resolve))
     },
-    message(message) {
+    message(message, sender={}) {
       return new Promise((resolve) =>
-        assert.equal(listener(message, {}, resolve), true),
+        assert.equal(listener(message, sender, resolve), true),
       )
     },
     async finish(extra = {}) {
@@ -427,4 +431,34 @@ test('stale or duplicate completion messages cannot erase another task', async (
   )
   assert.equal(h.store.autoActivePost.task.postId, '2')
   assert.equal(h.notifications.length, 1)
+})
+
+test('one task slot alternates import steps with pending new posts',async()=>{
+  const h=harness({autoPendingPosts:[post('1'),post('2')]})
+  const steps=[]
+  h.takeImportStep=async()=>{ steps.push(h.starts.length); return steps.length<=2 }
+  await h.startNextPost()
+  await h.settle()
+  assert.equal(h.starts.length,1)
+  assert.deepEqual(steps,[0])
+  await h.startNextPost()
+  assert.deepEqual(steps,[0])
+  await h.finish({success:true})
+  assert.equal(h.starts.length,2)
+  assert.deepEqual(steps,[0,1])
+  await h.finish({success:true})
+  assert.deepEqual(steps,[0,1,2])
+  assert.deepEqual(h.store.autoPendingPosts,[])
+})
+
+test('an explicit rate limit in the active new-post tab gates other new and managed posts',async()=>{
+  const h=harness({autoPendingPosts:[post('1'),post('2')]})
+  await h.startNextPost()
+  await h.message({msg:'auto_rate'},{tab:{id:888}})
+  assert.ok(!h.throttled)
+  await h.message({msg:'auto_rate'},{tab:{id:h.store.autoActivePost.tabId}})
+  assert.equal(h.throttled,true)
+  h.takeImportStep=async()=>assert.fail('rate limit')
+  await h.finish({success:false})
+  assert.equal(h.starts.length,1)
 })

@@ -16,6 +16,7 @@ interface CommonResult {
 
 // 文件的数据
 interface FileResult {
+  quality?: 'original' | 'thumbnail'
   fileID: string
   name: string
   ext: string

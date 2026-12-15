@@ -18,7 +18,7 @@ function runtimeHarness({role='collector',enabled=true,fail=false,paused=false}=
   const requests=[]
   const exports={}
   vm.runInNewContext(compile('spool/SpoolRuntime'),{exports,URL,AbortSignal,Date,
-    require:()=>({autoProfilesKey:'autoCreatorProfiles'}),
+    require:()=>({autoProfilesKey:'autoCreatorProfiles',autoPendingKey:'autoPendingPosts'}),
     chrome:{runtime:{getURL:name=>'extension://'+name},storage:{local:{
       get:async keys=>Object.fromEntries((Array.isArray(keys)?keys:[keys]).map(key=>[key,structuredClone(stored[key])])),
       set:async values=>{if(fail) throw Error('storage failed');Object.assign(stored,structuredClone(values))},
@@ -94,7 +94,10 @@ function downloadHarness(spool=false,eagle=false) {
   const messages=[]
   const failures=[]
   const settings={saveToSpool:spool,deduplication:false}
+  const identity={}
+  vm.runInNewContext(compile('spool/SpoolIdentity'),{exports:identity,URL})
   const dependencies={
+    '../spool/SpoolIdentity':identity,
     '../EVT':{EVT:{list:{downloadSuccess:'success'},fire(){}}},'../FileName':{fileName:{getFileName:()=> 'FANBOX/作者/日付-投稿/日付-投稿-001.png'}},
     '../ProgressBar':{progressBar:{setProgress(){}}},'./DownloadRecord':{downloadRecord:{checkDeduplication:async()=>false,getEagleRecordKey:()=> 'eagle:123:abc'}},
     '../Lang':{lang:{transl:x=>x}},'../Log':{log:{success:x=>failures.push(x),warning(){}}},'../States':{states:{downloading:true}},
@@ -138,4 +141,27 @@ for(const eagle of [false,true]) test('existing download route is preserved: Eag
   object.arg=arg;object.progressBarIndex=0
   await object.download(arg)
   assert.equal(h.messages[0].msg,eagle?'add_to_eagle':'send_download')
+})
+
+test('a new watcher uses the acceptance instant while an existing watcher retains its cursor',async()=>{
+  const h=runtimeHarness()
+  h.config.rules={a:{kinds:['music','image'],since:0},b:{kinds:['zip'],since:999}}
+  await h.prepareSpoolCollection()
+  assert.equal(h.stored.autoCreatorProfiles[0].since,123)
+  assert.equal(h.stored.autoCreatorProfiles[1].since,999)
+  assert.deepEqual(h.stored.autoCreatorProfiles[1].kinds,['zip'])
+})
+
+test('a rapid disable and re-enable cannot revive the cursor from the previous subscription',async()=>{
+  const h=runtimeHarness()
+  h.stored.autoCreatorProfiles[0].since=1000
+  h.stored.autoPendingPosts=[{creatorId:'a',postId:'1',restricted:true},{creatorId:'b',postId:'2'}]
+  h.config.rules={a:{kinds:['zip'],since:700}}
+  await h.prepareSpoolCollection()
+  assert.equal(h.stored.autoCreatorProfiles[0].since,700)
+  assert.deepEqual(h.stored.autoPendingPosts,[{creatorId:'b',postId:'2'}])
+  h.stored.autoCreatorProfiles[0].since=800
+  h.config.revision='updated-filter'
+  await h.prepareSpoolCollection()
+  assert.equal(h.stored.autoCreatorProfiles[0].since,800)
 })

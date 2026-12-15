@@ -1,3 +1,4 @@
+import { getAutoProfile } from './auto/AutoSession'
 // 初始化抓取页面的流程
 import { lang } from './Lang'
 import { Tools } from './Tools'
@@ -364,6 +365,7 @@ abstract class InitPageBase {
       items = data.body.commentList.items
       nextUrl = data.body.commentList.nextUrl
     } catch (error) {
+      if (getAutoProfile() && (error as { status?: number })?.status === 429) throw error
       console.log(error)
       return
     }
@@ -391,6 +393,7 @@ abstract class InitPageBase {
         hasMore = list.items.length >= limit
       } catch (error) {
         // 评论分页请求失败时停止获取更多评论，避免无限重试
+        if (getAutoProfile() && (error as { status?: number })?.status === 429) throw error
         console.log(error)
         break
       }

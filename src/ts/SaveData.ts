@@ -1,3 +1,5 @@
+import { getAutoProfile } from './auto/AutoSession'
+import { AutoCreatorProfile } from './auto/AutoTypes'
 import { filter } from './Filter'
 import { store } from './Store'
 import { FileResult, ResultMeta } from './StoreType'
@@ -17,22 +19,30 @@ import { renderCommentsText } from './RenderCommentsText'
 
 type EmbedDataArr = [ServiceProvider | VideoProvider, string][]
 
-class SaveData {
+export class SaveData {
+  constructor(private readonly selected?: AutoCreatorProfile, private readonly prefs = settings) {}
+
+  private get includeText() {
+    return this.selected?.kinds?.includes('text') ?? this.prefs.saveText
+  }
+
   private readonly extractTextReg = new RegExp(/<[^<>]+>/g)
 
   public receive(data: PostBody) {
-    // console.log(data)
-    this.parsePost(data)
+    const profile = getAutoProfile()
+    const parser = profile?.kinds ? new SaveData(profile) : this
+    const result = parser.parsePost(data)
+    if (result) store.addResult(result)
   }
 
-  private parsePost(data: PostBody) {
+  public parsePost(data: PostBody): ResultMeta | undefined {
     // 针对投稿进行检查，决定是否保留它
     const id = data.id
     const creatorId = data.creatorId
     const fee = data.feeRequired
     const date = data.publishedDatetime
     const title = data.title
-    const check = filter.check({ id, creatorId, fee, date, title })
+    const check = filter.check({ id, creatorId, fee, date, title }, this.selected, this.prefs)
     if (!check) {
       return
     }
@@ -71,7 +81,7 @@ class SaveData {
 
     // 提取投稿的封面图片
     // 封面图片的序号设置为 0，所以它里面不需要对 index 进行操作
-    if (settings.savePostCover) {
+    if (this.prefs.savePostCover && (!this.selected || this.selected.kinds?.includes('image'))) {
       // 移除这部分路径，得到的就是缩略图的原图链接
       const cover = data.coverImageUrl?.replace('/c/1200x630_90_a2_g5', '')
       if (cover) {
@@ -91,6 +101,7 @@ class SaveData {
 
     // 对于因为价格限制不能抓取文章，在此时返回，但是会保存封面图
     if (data.body === null) {
+      if (this.selected) return
       store.skipDueToFee++
       log.warning(
         lang.transl(
@@ -101,11 +112,8 @@ class SaveData {
           ` ${fee}`,
       )
       // 评论是投稿级别的数据，不依赖正文，也可以保存
-      renderCommentsText.render(result, data)
-      if (result.files.length > 0) {
-        store.addResult(result)
-      }
-      return
+      renderCommentsText.render(result, data, this.prefs)
+      return result.files.length > 0 ? result : undefined
     }
 
     // 非 article 投稿都有 text 字段，这这里统一提取里面的链接
@@ -124,7 +132,7 @@ class SaveData {
         result.textContent.fileID = Tools.createFileId()
 
         // 保存文章正文里的文字
-        if (settings.saveText) {
+        if (this.includeText) {
           result.textContent.text.push(text)
         }
       }
@@ -176,7 +184,7 @@ class SaveData {
         result.textContent.text.push('')
       }
 
-      if (settings.saveText && text) {
+      if (this.includeText && text) {
         result.textContent.text.push(text)
       }
 
@@ -216,7 +224,7 @@ class SaveData {
       result.textContent.fileID = Tools.createFileId()
 
       // 保存嵌入的 URL，只能保存到文本
-      if (settings.saveLink) {
+      if (this.prefs.saveLink) {
         const urlArr: string[] = []
         for (const val of Object.values(data.body.urlEmbedMap)) {
           if (val.type === 'default') {
@@ -333,11 +341,16 @@ class SaveData {
       result.textContent.fileID = Tools.createFileId()
     }
 
+    if (this.selected && !this.includeText) {
+      result.textContent.text = []
+      return result
+    }
+
     // 保存投稿中的评论
     // 评论不依赖投稿正文，正文之外的信息（链接等）可能包含在评论里
-    renderCommentsText.render(result, data)
+    renderCommentsText.render(result, data, this.prefs)
 
-    if (settings.saveText && settings.textFormat === 'html') {
+    if (this.includeText && this.prefs.textFormat === 'html') {
       result.textContent.ext = 'html'
       result.textContent.htmlData = data
       result.textContent.fileID ||= Tools.createFileId()
@@ -350,7 +363,7 @@ class SaveData {
     if (findURL) {
       // 如果有外链，则在文件名前面添加 links-
       result.textContent.name = 'links-' + result.textContent.name
-      msgBox.once('tipLinktext', lang.transl('_提示会把外链保存到文件'))
+      if (!this.selected) msgBox.once('tipLinktext', lang.transl('_提示会把外链保存到文件'))
     }
 
     if (
@@ -361,25 +374,26 @@ class SaveData {
       result.textContent.text.unshift(data.title + '\r\n')
     }
 
-    store.addResult(result)
+    return result
   }
 
   private getImageData(imageData: ImageData, index: number): FileResult | null {
     if (
       filter.check({
         ext: imageData.extension,
-      })
+      }, this.selected, this.prefs)
     ) {
       return {
         fileID: imageData.id,
+        quality: this.selected || this.prefs.imageSize === 'original' ? 'original' : 'thumbnail',
         name: imageData.id,
         ext: imageData.extension,
         size: null,
         index,
         url: imageData[
-          settings.imageSize === 'original' ? 'originalUrl' : 'thumbnailUrl'
+          this.selected || this.prefs.imageSize === 'original' ? 'originalUrl' : 'thumbnailUrl'
         ],
-        retryUrl: imageData.thumbnailUrl,
+        retryUrl: this.selected || this.prefs.saveToSpool ? null : imageData.thumbnailUrl,
       }
     }
 
@@ -391,7 +405,7 @@ class SaveData {
       filter.check({
         ext: fileData.extension,
         name: fileData.name,
-      })
+      }, this.selected, this.prefs)
     ) {
       return {
         fileID: fileData.id,
@@ -411,7 +425,7 @@ class SaveData {
   private getTextLinks(text: string) {
     const links: string[] = []
 
-    if (!settings.saveLink) {
+    if (!this.prefs.saveLink) {
       return links
     }
 
@@ -435,7 +449,7 @@ class SaveData {
   private getEmbedLinks(dataArr: EmbedDataArr, postId: string) {
     const links: string[] = []
 
-    if (!settings.saveLink) {
+    if (!this.prefs.saveLink) {
       return links
     }
 

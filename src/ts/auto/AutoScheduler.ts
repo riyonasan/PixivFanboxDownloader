@@ -1,3 +1,4 @@
+import { coolDown, heartbeat, installImportAlarm, settingsPending, takeImportStep, throttled } from '../manager/Collector'
 import {
   AutoCreatorProfile,
   AutoPendingPost,
@@ -20,6 +21,9 @@ interface ActivePost {
 const alarmName = 'fanboxAutoCheck'
 const restrictedRetryMs = 24 * 60 * 60 * 1000
 let checking = false
+let preferImport = true
+let scanning = false
+let scanDue = false
 let starting = false
 let startAgain = false
 // Serialize storage read/modify/write operations from scans, results and the UI.
@@ -104,6 +108,7 @@ async function scanProfiles() {
   try {
     tabId = await openScanTab()
     for (const profile of profiles) {
+      if (throttled()) break
       const until = Date.now()
       try {
         const found = await findNewPosts(tabId, profile, until, delayMs)
@@ -125,7 +130,8 @@ async function scanProfiles() {
             current.free !== profile.free ||
             current.pay !== profile.pay ||
             current.minFee !== profile.minFee ||
-            current.maxFee !== profile.maxFee
+            current.maxFee !== profile.maxFee ||
+            current.kinds?.join() !== profile.kinds?.join()
           )
             return
           current.since = until
@@ -147,6 +153,11 @@ async function scanProfiles() {
           })
         })
       } catch (error) {
+        if (error instanceof Error && error.message === 'rate') {
+          scanError = 'FANBOXのアクセス制限。次の巡回で再確認します'
+          await coolDown()
+          break
+        }
         scanError = `${profile.name}: ${error instanceof Error ? error.message : String(error)}`
         console.error(
           `Automatic FANBOX check failed for ${profile.creatorId}`,
@@ -218,6 +229,8 @@ async function sendStart(active: ActivePost, profile: AutoCreatorProfile) {
 }
 
 async function startNextPostInternal() {
+  if (scanning || throttled()) return
+  if (await settingsPending() && !(await updateAutoState(prepareSpoolCollection))) return
   if (!(await canStartSpoolCollection())) return
   if (await clearStaleActive()) return
   const { remaining, settings } = await updateAutoState(async () => {
@@ -242,7 +255,13 @@ async function startNextPostInternal() {
   const task = remaining.find(
     (item) => !item.retryAfter || item.retryAfter <= Date.now(),
   )
+  if ((!task || preferImport) && await takeImportStep()) {
+    preferImport = false
+    startAgain = true
+    return
+  }
   if (!task) return
+  preferImport = true
   const currentSettings = settings as { saveToEagle?: boolean } | undefined
   if (currentSettings?.saveToEagle) {
     try {
@@ -318,7 +337,11 @@ async function startNextPost() {
     await startNextPostInternal()
   } finally {
     starting = false
-    if (startAgain) {
+    if (scanDue && !checking) {
+      scanDue = false
+      startAgain = false
+      void runAutoCheck()
+    } else if (startAgain) {
       startAgain = false
       void startNextPost().catch((error) =>
         console.error('Automatic FANBOX import failed', error),
@@ -328,16 +351,23 @@ async function startNextPost() {
 }
 
 async function runAutoCheck() {
-  if (checking) return
+  if (checking || throttled()) return
+  if (starting) {
+    scanDue = true
+    return
+  }
   checking = true
   try {
-    if (!(await prepareSpoolCollection())) return
+    scanning = true
+    if (!(await updateAutoState(prepareSpoolCollection))) return
     await scanProfiles()
+    scanning = false
     await startNextPost()
   } catch (error) {
     console.error('Automatic FANBOX check failed', error)
   } finally {
     checking = false
+    scanning = false
   }
 }
 
@@ -474,6 +504,12 @@ async function saveProfiles(profiles: AutoCreatorProfile[]) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message.msg === 'auto_rate') {
+    void getActive().then(async active => {
+      if (active && _sender.tab?.id === active.tabId) await coolDown()
+    }).catch(() => {}).finally(() => sendResponse({ ok:true }))
+    return true
+  }
   if (message.msg === 'auto_result') {
     void finishPost(message).catch((error) =>
       console.error('Automatic FANBOX result could not be saved', error),
@@ -516,3 +552,8 @@ chrome.runtime.onStartup.addListener(() => {
   void ensureAlarm().then(runAutoCheck)
 })
 void ensureAlarm()
+
+// The minute alarm never launches a full new-post scan.
+installImportAlarm(async () => {
+  if (await heartbeat() && !checking) await startNextPost()
+})

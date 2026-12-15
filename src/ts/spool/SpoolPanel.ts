@@ -7,7 +7,7 @@ if (parent) {
   title.textContent = 'ミニPCへの設定反映・保存／Eagle登録状況'
   const apply = document.createElement('button')
   apply.type = 'button'
-  apply.textContent = 'ミニPCへ反映'
+  apply.textContent = '全作者と共通設定を一括反映…'
   const refresh = document.createElement('button')
   refresh.type = 'button'
   refresh.textContent = '状態を確認'
@@ -22,7 +22,11 @@ if (parent) {
   apply.addEventListener('click', async () => {
     apply.disabled = true
     try {
-      await request('spool_apply')
+      const status = await request('spool_status')
+      const stored = await chrome.storage.local.get('autoCreatorProfiles')
+      const count = Array.isArray(stored.autoCreatorProfiles) ? stored.autoCreatorProfiles.length : 0
+      if (!window.confirm('メインPCの作者 ' + count + ' 人と共通設定でミニPCの新着一覧全体を置き換えます。メインにいない作者の新着取得は停止します。続けますか？')) return
+      await request('spool_apply', { expected: status.configurationRevision ?? null, confirmAll: true })
       output.textContent = '設定を補助サービスへ保存し、読み戻しを確認しました。専用ブラウザの反映状況は「状態を確認」で確認できます。'
     } catch (error) { output.textContent = error instanceof Error ? error.message : '反映に失敗しました' }
     finally { apply.disabled = false }

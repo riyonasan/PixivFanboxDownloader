@@ -23,11 +23,12 @@ class API {
     }
     // 通用的请求流程
     // 发送 get 请求，返回 json 数据，抛出异常
-    static request(url) {
+    static request(url, timeout) {
         return new Promise((resolve, reject) => {
             fetch(url, {
                 method: 'get',
                 credentials: 'include',
+                ...(timeout ? { signal: AbortSignal.timeout(timeout) } : {}),
             })
                 .then((response) => {
                 if (response.ok) {
@@ -120,14 +121,14 @@ class API {
         const url = `https://api.fanbox.cc/post.listTagged?tag=${tag}&userId=${userId}`;
         return this.request(url);
     }
-    static async getPost(postId) {
+    static async getPost(postId, timeout) {
         const url = `https://api.fanbox.cc/post.info?postId=${postId}`;
-        return this.request(url);
+        return this.request(url, timeout);
     }
     /** 获取投稿的评论列表。offset 用于分页，limit 是单次获取的数量 */
-    static async getPostComments(postId, offset = 0, limit = 50) {
+    static async getPostComments(postId, offset = 0, limit = 50, timeout) {
         const url = `https://api.fanbox.cc/post.getComments?postId=${postId}&offset=${offset}&limit=${limit}`;
-        return this.request(url);
+        return this.request(url, timeout);
     }
 }
 
@@ -914,24 +915,24 @@ class FileName {
         return str;
     }
     // 生成 {index} 标记的值
-    createIndex(data) {
+    createIndex(data, prefs) {
         let index = data.index.toString();
         // 处理在前面填充 0 的情况
-        return _setting_Settings__WEBPACK_IMPORTED_MODULE_5__.settings.zeroPadding
-            ? index.padStart(_setting_Settings__WEBPACK_IMPORTED_MODULE_5__.settings.zeroPaddingLength, '0')
+        return prefs.zeroPadding
+            ? index.padStart(prefs.zeroPaddingLength, '0')
             : index;
     }
-    getNameRule(data) {
+    getNameRule(data, prefs) {
         if (_Config__WEBPACK_IMPORTED_MODULE_6__.Config.fileType.image.includes(data.ext.toLowerCase())) {
-            return _setting_Settings__WEBPACK_IMPORTED_MODULE_5__.settings.userSetName || _Config__WEBPACK_IMPORTED_MODULE_6__.Config.defaultNameRule;
+            return prefs.userSetName || _Config__WEBPACK_IMPORTED_MODULE_6__.Config.defaultNameRule;
         }
         else {
-            return _setting_Settings__WEBPACK_IMPORTED_MODULE_5__.settings.nameruleForNonImages || _Config__WEBPACK_IMPORTED_MODULE_6__.Config.defaultNameRuleForNonImages;
+            return prefs.nameruleForNonImages || _Config__WEBPACK_IMPORTED_MODULE_6__.Config.defaultNameRuleForNonImages;
         }
     }
     // 生成文件名，传入参数为图片信息
-    getFileName(data) {
-        let result = this.getNameRule(data);
+    getFileName(data, prefs = _setting_Settings__WEBPACK_IMPORTED_MODULE_5__.settings, taskDate = _Store__WEBPACK_IMPORTED_MODULE_1__.store.date) {
+        let result = this.getNameRule(data, prefs);
         // 配置所有命名标记
         const cfg = {
             '{postid}': {
@@ -955,7 +956,7 @@ class FileName {
                 safe: false,
             },
             '{index}': {
-                value: this.createIndex(data),
+                value: this.createIndex(data, prefs),
                 safe: false,
             },
             '{tags}': {
@@ -963,11 +964,11 @@ class FileName {
                 safe: false,
             },
             '{date}': {
-                value: _utils_DateFormat__WEBPACK_IMPORTED_MODULE_3__.DateFormat.format(data.date, _setting_Settings__WEBPACK_IMPORTED_MODULE_5__.settings.dateFormat),
+                value: _utils_DateFormat__WEBPACK_IMPORTED_MODULE_3__.DateFormat.format(data.date, prefs.dateFormat),
                 safe: false,
             },
             '{task_date}': {
-                value: _utils_DateFormat__WEBPACK_IMPORTED_MODULE_3__.DateFormat.format(_Store__WEBPACK_IMPORTED_MODULE_1__.store.date, _setting_Settings__WEBPACK_IMPORTED_MODULE_5__.settings.dateFormat),
+                value: _utils_DateFormat__WEBPACK_IMPORTED_MODULE_3__.DateFormat.format(taskDate, prefs.dateFormat),
                 prefix: '',
                 safe: false,
             },
@@ -1099,7 +1100,8 @@ const fileName = new FileName();
 
 __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
-/* harmony export */   filter: () => (/* binding */ filter)
+/* harmony export */   filter: () => (/* binding */ filter),
+/* harmony export */   kindOf: () => (/* binding */ kindOf)
 /* harmony export */ });
 /* harmony import */ var _Log__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./Log */ "./src/ts/Log.ts");
 /* harmony import */ var _EVT__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./EVT */ "./src/ts/EVT.ts");
@@ -1117,6 +1119,13 @@ __webpack_require__.r(__webpack_exports__);
 
 
 
+function kindOf(ext) {
+    for (const [key, values] of Object.entries(_Config__WEBPACK_IMPORTED_MODULE_2__.Config.fileType)) {
+        if (values.includes(ext.toLowerCase()))
+            return key === 'compressed' ? 'zip' : key;
+    }
+    return 'other';
+}
 // 审查每个文件的数据，决定是否要下载它
 class Filter {
     constructor() {
@@ -1214,7 +1223,14 @@ class Filter {
     }
     // 检查投稿是否符合过滤器的要求
     // 想要检查哪些数据就传递哪些数据，不需要传递 FilterOption 的所有选项
-    check(option) {
+    check(option, profile = (0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_6__.getAutoProfile)(), prefs = _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings) {
+        // Manager selections inherit just the title and filename exclusions.
+        if (profile?.kinds) {
+            return (!option.ext || profile.kinds.includes(kindOf(option.ext))) &&
+                (option.fee === undefined || (0,_auto_AutoTypes__WEBPACK_IMPORTED_MODULE_7__.matchesAutoFee)(profile, option.fee)) &&
+                this.checkTitltMustText(option.title, prefs) && this.checkTitltCannotText(option.title, prefs) &&
+                this.checkFileNameInclude(option.name, prefs) && this.checkFileNameExclude(option.name, prefs);
+        }
         if (!this.checkFileType(option.ext)) {
             return false;
         }
@@ -1334,48 +1350,48 @@ class Filter {
         return (nowDate.getTime() >= _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.postDateStart &&
             nowDate.getTime() <= _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.postDateEnd);
     }
-    checkTitltMustText(title) {
-        if (!_setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.titleMustTextSwitch ||
+    checkTitltMustText(title, prefs = _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings) {
+        if (!prefs.titleMustTextSwitch ||
             !title ||
-            _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.titleMustText.length === 0) {
+            prefs.titleMustText.length === 0) {
             return true;
         }
         title = title.toLowerCase();
-        const match = _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.titleMustText.filter((str) => title.includes(str.toLowerCase()));
+        const match = prefs.titleMustText.filter((str) => title.includes(str.toLowerCase()));
         if (match.length === 0) {
             return false;
         }
         return true;
     }
-    checkTitltCannotText(title) {
-        if (!_setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.titleCannotTextSwitch ||
+    checkTitltCannotText(title, prefs = _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings) {
+        if (!prefs.titleCannotTextSwitch ||
             !title ||
-            _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.titleCannotText.length === 0) {
+            prefs.titleCannotText.length === 0) {
             return true;
         }
         title = title.toLowerCase();
-        const match = _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.titleCannotText.filter((str) => title.includes(str.toLowerCase()));
+        const match = prefs.titleCannotText.filter((str) => title.includes(str.toLowerCase()));
         if (match.length > 0) {
             return false;
         }
         return true;
     }
-    checkFileNameInclude(name) {
-        if (!_setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.fileNameIncludeSwitch ||
-            _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.fileNameInclude.length === 0 ||
+    checkFileNameInclude(name, prefs = _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings) {
+        if (!prefs.fileNameIncludeSwitch ||
+            prefs.fileNameInclude.length === 0 ||
             !name) {
             return true;
         }
-        const find = _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.fileNameInclude.some((str) => name.toLowerCase().includes(str.toLowerCase()));
+        const find = prefs.fileNameInclude.some((str) => name.toLowerCase().includes(str.toLowerCase()));
         return find;
     }
-    checkFileNameExclude(name) {
-        if (!_setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.fileNameExcludeSwitch ||
-            _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.fileNameExclude.length === 0 ||
+    checkFileNameExclude(name, prefs = _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings) {
+        if (!prefs.fileNameExcludeSwitch ||
+            prefs.fileNameExclude.length === 0 ||
             !name) {
             return true;
         }
-        const find = _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings.fileNameExclude.some((str) => name.toLowerCase().includes(str.toLowerCase()));
+        const find = prefs.fileNameExclude.some((str) => name.toLowerCase().includes(str.toLowerCase()));
         return !find;
     }
     // 如果设置项的值不合法，则显示提示
@@ -1443,6 +1459,7 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony import */ var _PageType__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ./PageType */ "./src/ts/PageType.ts");
 /* harmony import */ var _download_SaveFanCard__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ./download/SaveFanCard */ "./src/ts/download/SaveFanCard.ts");
 /* harmony import */ var _auto_AutoTypes__WEBPACK_IMPORTED_MODULE_9__ = __webpack_require__(/*! ./auto/AutoTypes */ "./src/ts/auto/AutoTypes.ts");
+/* harmony import */ var _SupportingCreators__WEBPACK_IMPORTED_MODULE_10__ = __webpack_require__(/*! ./SupportingCreators */ "./src/ts/SupportingCreators.ts");
 
 
 
@@ -1453,34 +1470,7 @@ __webpack_require__.r(__webpack_exports__);
 
 
 
-function getSupportingCreators(body) {
-    const root = body;
-    const entries = Array.isArray(body)
-        ? body
-        : Array.isArray(root?.supportingPlans)
-            ? root.supportingPlans
-            : Array.isArray(root?.plans)
-                ? root.plans
-                : null;
-    if (!entries)
-        throw new Error('支援中の一覧の形式を読み取れませんでした');
-    const creators = [];
-    for (const entry of entries) {
-        const plans = Array.isArray(entry?.plans) ? entry.plans : [entry];
-        for (const plan of plans) {
-            if (typeof plan?.creatorId !== 'string')
-                continue;
-            creators.push({
-                creatorId: plan.creatorId,
-                name: plan.user?.name || entry?.user?.name || plan.creatorId,
-            });
-        }
-    }
-    if (entries.length > 0 && creators.length === 0) {
-        throw new Error('支援中のクリエイター情報を読み取れませんでした');
-    }
-    return creators;
-}
+
 class InitHomePage extends _InitPageBase__WEBPACK_IMPORTED_MODULE_3__.InitPageBase {
     constructor() {
         super();
@@ -1554,7 +1544,7 @@ class InitHomePage extends _InitPageBase__WEBPACK_IMPORTED_MODULE_3__.InitPageBa
                     creatorId: item.creatorId,
                     name: item.user.name,
                 }))
-                : getSupportingCreators((await _API__WEBPACK_IMPORTED_MODULE_4__.API.getAllSupportingPlan()).body);
+                : (0,_SupportingCreators__WEBPACK_IMPORTED_MODULE_10__.getSupportingCreators)((await _API__WEBPACK_IMPORTED_MODULE_4__.API.getAllSupportingPlan()).body);
             const stored = await chrome.storage.local.get([
                 _auto_AutoTypes__WEBPACK_IMPORTED_MODULE_9__.autoProfilesKey,
                 _auto_AutoTypes__WEBPACK_IMPORTED_MODULE_9__.autoPendingKey,
@@ -1920,20 +1910,22 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   InitPageBase: () => (/* binding */ InitPageBase)
 /* harmony export */ });
-/* harmony import */ var _Lang__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./Lang */ "./src/ts/Lang.ts");
-/* harmony import */ var _Tools__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./Tools */ "./src/ts/Tools.ts");
-/* harmony import */ var _Filter__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./Filter */ "./src/ts/Filter.ts");
-/* harmony import */ var _Store__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./Store */ "./src/ts/Store.ts");
-/* harmony import */ var _Log__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ./Log */ "./src/ts/Log.ts");
-/* harmony import */ var _EVT__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ./EVT */ "./src/ts/EVT.ts");
-/* harmony import */ var _SaveData__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ./SaveData */ "./src/ts/SaveData.ts");
-/* harmony import */ var _API__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ./API */ "./src/ts/API.ts");
-/* harmony import */ var _States__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ./States */ "./src/ts/States.ts");
-/* harmony import */ var _MsgBox__WEBPACK_IMPORTED_MODULE_9__ = __webpack_require__(/*! ./MsgBox */ "./src/ts/MsgBox.ts");
-/* harmony import */ var _Toast__WEBPACK_IMPORTED_MODULE_10__ = __webpack_require__(/*! ./Toast */ "./src/ts/Toast.ts");
-/* harmony import */ var _utils_Utils__WEBPACK_IMPORTED_MODULE_11__ = __webpack_require__(/*! ./utils/Utils */ "./src/ts/utils/Utils.ts");
-/* harmony import */ var _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__ = __webpack_require__(/*! ./CrawlInterval */ "./src/ts/CrawlInterval.ts");
-/* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_13__ = __webpack_require__(/*! ./setting/Settings */ "./src/ts/setting/Settings.ts");
+/* harmony import */ var _auto_AutoSession__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./auto/AutoSession */ "./src/ts/auto/AutoSession.ts");
+/* harmony import */ var _Lang__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./Lang */ "./src/ts/Lang.ts");
+/* harmony import */ var _Tools__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./Tools */ "./src/ts/Tools.ts");
+/* harmony import */ var _Filter__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./Filter */ "./src/ts/Filter.ts");
+/* harmony import */ var _Store__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ./Store */ "./src/ts/Store.ts");
+/* harmony import */ var _Log__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ./Log */ "./src/ts/Log.ts");
+/* harmony import */ var _EVT__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ./EVT */ "./src/ts/EVT.ts");
+/* harmony import */ var _SaveData__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ./SaveData */ "./src/ts/SaveData.ts");
+/* harmony import */ var _API__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ./API */ "./src/ts/API.ts");
+/* harmony import */ var _States__WEBPACK_IMPORTED_MODULE_9__ = __webpack_require__(/*! ./States */ "./src/ts/States.ts");
+/* harmony import */ var _MsgBox__WEBPACK_IMPORTED_MODULE_10__ = __webpack_require__(/*! ./MsgBox */ "./src/ts/MsgBox.ts");
+/* harmony import */ var _Toast__WEBPACK_IMPORTED_MODULE_11__ = __webpack_require__(/*! ./Toast */ "./src/ts/Toast.ts");
+/* harmony import */ var _utils_Utils__WEBPACK_IMPORTED_MODULE_12__ = __webpack_require__(/*! ./utils/Utils */ "./src/ts/utils/Utils.ts");
+/* harmony import */ var _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__ = __webpack_require__(/*! ./CrawlInterval */ "./src/ts/CrawlInterval.ts");
+/* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_14__ = __webpack_require__(/*! ./setting/Settings */ "./src/ts/setting/Settings.ts");
+
 // 初始化抓取页面的流程
 
 
@@ -1954,21 +1946,21 @@ class InitPageBase {
         this.addCrawlBtns();
         this.addAnyElement();
         this.initAny();
-        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_5__.EVT.list.pageSwitchedTypeChange, () => {
+        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_6__.EVT.list.pageSwitchedTypeChange, () => {
             this.destroy();
         });
-        _EVT__WEBPACK_IMPORTED_MODULE_5__.EVT.bindOnce('crawlCompleteTime', _EVT__WEBPACK_IMPORTED_MODULE_5__.EVT.list.crawlFinish, () => {
-            _States__WEBPACK_IMPORTED_MODULE_8__.states.crawlCompleteTime = new Date().getTime();
+        _EVT__WEBPACK_IMPORTED_MODULE_6__.EVT.bindOnce('crawlCompleteTime', _EVT__WEBPACK_IMPORTED_MODULE_6__.EVT.list.crawlFinish, () => {
+            _States__WEBPACK_IMPORTED_MODULE_9__.states.crawlCompleteTime = new Date().getTime();
         });
-        _EVT__WEBPACK_IMPORTED_MODULE_5__.EVT.bindOnce('downloadCompleteTime', _EVT__WEBPACK_IMPORTED_MODULE_5__.EVT.list.downloadComplete, () => {
-            _States__WEBPACK_IMPORTED_MODULE_8__.states.downloadCompleteTime = new Date().getTime();
+        _EVT__WEBPACK_IMPORTED_MODULE_6__.EVT.bindOnce('downloadCompleteTime', _EVT__WEBPACK_IMPORTED_MODULE_6__.EVT.list.downloadComplete, () => {
+            _States__WEBPACK_IMPORTED_MODULE_9__.states.downloadCompleteTime = new Date().getTime();
         });
     }
     // 各个子类私有的初始化内容
     initAny() { }
     // 销毁初始化页面时添加的元素和事件，恢复设置项等
     destroy() {
-        _Tools__WEBPACK_IMPORTED_MODULE_1__.Tools.clearSlot('crawlBtns');
+        _Tools__WEBPACK_IMPORTED_MODULE_2__.Tools.clearSlot('crawlBtns');
     }
     // 添加中间按钮
     addCrawlBtns() { }
@@ -1982,11 +1974,11 @@ class InitPageBase {
     getPostDatafinished = 0;
     postListURLs = [];
     confirmRecrawl() {
-        if (_Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length > 0) {
+        if (_Store__WEBPACK_IMPORTED_MODULE_4__.store.result.length > 0) {
             // 如果已经有抓取结果，则检查这些抓取结果是否已被下载过
             // 如果没有被下载过，则显示提醒
-            if (_States__WEBPACK_IMPORTED_MODULE_8__.states.crawlCompleteTime > _States__WEBPACK_IMPORTED_MODULE_8__.states.downloadCompleteTime) {
-                const _confirm = window.confirm(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_已有抓取结果时进行提醒'));
+            if (_States__WEBPACK_IMPORTED_MODULE_9__.states.crawlCompleteTime > _States__WEBPACK_IMPORTED_MODULE_9__.states.downloadCompleteTime) {
+                const _confirm = window.confirm(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_已有抓取结果时进行提醒'));
                 return _confirm;
             }
         }
@@ -1994,18 +1986,18 @@ class InitPageBase {
     }
     // 准备抓取，进行抓取之前的一些检查工作。必要时可以在子类中改写
     async readyCrawl() {
-        if (_States__WEBPACK_IMPORTED_MODULE_8__.states.busy) {
-            window.alert(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_当前任务尚未完成2'));
+        if (_States__WEBPACK_IMPORTED_MODULE_9__.states.busy) {
+            window.alert(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_当前任务尚未完成2'));
             return;
         }
         if (!this.confirmRecrawl()) {
             return;
         }
-        _EVT__WEBPACK_IMPORTED_MODULE_5__.EVT.fire('clearLog');
-        _Log__WEBPACK_IMPORTED_MODULE_4__.log.success(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_开始抓取'));
-        _Toast__WEBPACK_IMPORTED_MODULE_10__.toast.show(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_开始抓取'));
-        _MsgBox__WEBPACK_IMPORTED_MODULE_9__.msgBox.resetOnce('tipLinktext');
-        _EVT__WEBPACK_IMPORTED_MODULE_5__.EVT.fire('crawlStart');
+        _EVT__WEBPACK_IMPORTED_MODULE_6__.EVT.fire('clearLog');
+        _Log__WEBPACK_IMPORTED_MODULE_5__.log.success(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_开始抓取'));
+        _Toast__WEBPACK_IMPORTED_MODULE_11__.toast.show(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_开始抓取'));
+        _MsgBox__WEBPACK_IMPORTED_MODULE_10__.msgBox.resetOnce('tipLinktext');
+        _EVT__WEBPACK_IMPORTED_MODULE_6__.EVT.fire('crawlStart');
         this.getPostDataThreadNum = 0;
         this.getPostDatafinished = 0;
         this.nextUrl = null;
@@ -2020,7 +2012,7 @@ class InitPageBase {
     /**获取一个作者的文章列表分页网址 */
     // 获取分页数据，然后构造出每次请求该作者 300 篇文章的 URL
     async getPostListURLs(creatorId) {
-        const paginateData = await _API__WEBPACK_IMPORTED_MODULE_7__.API.request(`https://api.fanbox.cc/post.paginateCreator?creatorId=${creatorId}`);
+        const paginateData = await _API__WEBPACK_IMPORTED_MODULE_8__.API.request(`https://api.fanbox.cc/post.paginateCreator?creatorId=${creatorId}`);
         // console.log(paginateData.body)
         if (paginateData?.body?.pageUrls?.length > 0) {
             // 分页数据里的 URL 格式如下：
@@ -2039,50 +2031,50 @@ class InitPageBase {
     }
     /**获取文章列表数据。如果传入了 URL，则是为了重试抓取该 URL */
     async FetchPostList(url) {
-        await _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.wait();
+        await _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.wait();
         if (url === undefined) {
             url = this.postListURLs.shift();
             if (url === undefined) {
-                _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(`Error in crawling: internal error \n FetchPostList url is undefined\n End Crawling`);
+                _Log__WEBPACK_IMPORTED_MODULE_5__.log.error(`Error in crawling: internal error \n FetchPostList url is undefined\n End Crawling`);
                 return this.FetchPostListFinished();
             }
         }
         try {
-            const data = (await _API__WEBPACK_IMPORTED_MODULE_7__.API.request(url));
-            _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.addTime();
+            const data = (await _API__WEBPACK_IMPORTED_MODULE_8__.API.request(url));
+            _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.addTime();
             this.afterFetchPostList(data);
         }
         catch (error) {
             console.log(error);
             if (error.message) {
-                _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(error.message);
+                _Log__WEBPACK_IMPORTED_MODULE_5__.log.error(error.message);
             }
-            _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_请求失败下载器会重试这个请求'));
-            _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.addTime('long');
+            _Log__WEBPACK_IMPORTED_MODULE_5__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_请求失败下载器会重试这个请求'));
+            _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.addTime('long');
             this.FetchPostList(url);
         }
     }
     async FetchPostListOld(url) {
-        await _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.wait();
+        await _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.wait();
         if (url === undefined) {
             url = this.postListURLs.shift();
             if (url === undefined) {
-                _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(`Error in crawling: internal error \n FetchPostList url is undefined\n End Crawling`);
+                _Log__WEBPACK_IMPORTED_MODULE_5__.log.error(`Error in crawling: internal error \n FetchPostList url is undefined\n End Crawling`);
                 return this.FetchPostListFinished();
             }
         }
         try {
-            const data = (await _API__WEBPACK_IMPORTED_MODULE_7__.API.request(url));
-            _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.addTime();
+            const data = (await _API__WEBPACK_IMPORTED_MODULE_8__.API.request(url));
+            _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.addTime();
             this.afterFetchPostListOld(data);
         }
         catch (error) {
             console.log(error);
             if (error.message) {
-                _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(error.message);
+                _Log__WEBPACK_IMPORTED_MODULE_5__.log.error(error.message);
             }
-            _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_请求失败下载器会重试这个请求'));
-            _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.addTime('long');
+            _Log__WEBPACK_IMPORTED_MODULE_5__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_请求失败下载器会重试这个请求'));
+            _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.addTime('long');
             this.FetchPostListOld(url);
         }
     }
@@ -2102,9 +2094,9 @@ class InitPageBase {
             const fee = item.feeRequired;
             const date = item.publishedDatetime;
             const title = item.title;
-            const check = _Filter__WEBPACK_IMPORTED_MODULE_2__.filter.check({ id, creatorId, fee, date, title });
+            const check = _Filter__WEBPACK_IMPORTED_MODULE_3__.filter.check({ id, creatorId, fee, date, title });
             if (check) {
-                _Store__WEBPACK_IMPORTED_MODULE_3__.store.postIdList.push(id);
+                _Store__WEBPACK_IMPORTED_MODULE_4__.store.postIdList.push(id);
             }
         }
         if (this.postListURLs.length > 0) {
@@ -2130,9 +2122,9 @@ class InitPageBase {
             const fee = item.feeRequired;
             const date = item.publishedDatetime;
             const title = item.title;
-            const check = _Filter__WEBPACK_IMPORTED_MODULE_2__.filter.check({ id, creatorId, fee, date, title });
+            const check = _Filter__WEBPACK_IMPORTED_MODULE_3__.filter.check({ id, creatorId, fee, date, title });
             if (check) {
-                _Store__WEBPACK_IMPORTED_MODULE_3__.store.postIdList.push(id);
+                _Store__WEBPACK_IMPORTED_MODULE_4__.store.postIdList.push(id);
             }
         }
         if (this.nextUrl) {
@@ -2144,14 +2136,14 @@ class InitPageBase {
     }
     /**获取了要抓取的文章的 ID 列表之后，开始抓取每个文章的详细数据 */
     FetchPostListFinished() {
-        _Log__WEBPACK_IMPORTED_MODULE_4__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_列表页抓取完成'));
-        if (_Store__WEBPACK_IMPORTED_MODULE_3__.store.postIdList.length === 0) {
+        _Log__WEBPACK_IMPORTED_MODULE_5__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_列表页抓取完成'));
+        if (_Store__WEBPACK_IMPORTED_MODULE_4__.store.postIdList.length === 0) {
             return this.noResult();
         }
-        _Log__WEBPACK_IMPORTED_MODULE_4__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_当前有x个投稿', _Store__WEBPACK_IMPORTED_MODULE_3__.store.postIdList.length.toString()));
-        _Log__WEBPACK_IMPORTED_MODULE_4__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_开始获取投稿信息'));
+        _Log__WEBPACK_IMPORTED_MODULE_5__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_当前有x个投稿', _Store__WEBPACK_IMPORTED_MODULE_4__.store.postIdList.length.toString()));
+        _Log__WEBPACK_IMPORTED_MODULE_5__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_开始获取投稿信息'));
         for (let i = 0; i < this.getPostDataThreadMax; i++) {
-            const postId = _Store__WEBPACK_IMPORTED_MODULE_3__.store.postIdList.shift();
+            const postId = _Store__WEBPACK_IMPORTED_MODULE_4__.store.postIdList.shift();
             if (postId) {
                 this.getPostDataThreadNum++;
                 this.fetchPost(postId);
@@ -2162,10 +2154,10 @@ class InitPageBase {
         }
     }
     async fetchPost(postId) {
-        await _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.wait();
+        await _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.wait();
         try {
-            const data = await _API__WEBPACK_IMPORTED_MODULE_7__.API.getPost(postId);
-            _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.addTime();
+            const data = await _API__WEBPACK_IMPORTED_MODULE_8__.API.getPost(postId);
+            _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.addTime();
             // 把评论合并进投稿数据里，从 afterFetchPost 的角度看，相当于 post.info 自带评论
             await this.fetchAllComments(data.body.post || data.body);
             this.afterFetchPost(data);
@@ -2173,19 +2165,19 @@ class InitPageBase {
         catch (error) {
             console.log(error);
             if (error.message) {
-                _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(error.message);
+                _Log__WEBPACK_IMPORTED_MODULE_5__.log.error(error.message);
             }
-            _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_请求失败下载器会重试这个请求'));
-            _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.addTime('long');
+            _Log__WEBPACK_IMPORTED_MODULE_5__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_请求失败下载器会重试这个请求'));
+            _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.addTime('long');
             this.fetchPost(postId);
         }
     }
     afterFetchPost(data) {
-        _SaveData__WEBPACK_IMPORTED_MODULE_6__.saveData.receive(data.body.post || data.body);
-        _Log__WEBPACK_IMPORTED_MODULE_4__.log.log(`${_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_待处理')} ${_Store__WEBPACK_IMPORTED_MODULE_3__.store.postIdList.length}`, 1, false);
+        _SaveData__WEBPACK_IMPORTED_MODULE_7__.saveData.receive(data.body.post || data.body);
+        _Log__WEBPACK_IMPORTED_MODULE_5__.log.log(`${_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_待处理')} ${_Store__WEBPACK_IMPORTED_MODULE_4__.store.postIdList.length}`, 1, false);
         // 当抓取完一个文章之后，如果还有等待抓取的文章就继续抓取
         // 否则当前抓取线程结束。等待所有抓取线程完成之后，文章数据就全部获取了
-        const postId = _Store__WEBPACK_IMPORTED_MODULE_3__.store.postIdList.shift();
+        const postId = _Store__WEBPACK_IMPORTED_MODULE_4__.store.postIdList.shift();
         if (postId) {
             this.fetchPost(postId);
         }
@@ -2198,25 +2190,25 @@ class InitPageBase {
     }
     // 抓取完毕
     crawlFinished() {
-        if (_Store__WEBPACK_IMPORTED_MODULE_3__.store.skipDueToFee > 0) {
-            _Log__WEBPACK_IMPORTED_MODULE_4__.log.warning(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_因为价格限制而跳过的投稿数量') + _Store__WEBPACK_IMPORTED_MODULE_3__.store.skipDueToFee);
+        if (_Store__WEBPACK_IMPORTED_MODULE_4__.store.skipDueToFee > 0) {
+            _Log__WEBPACK_IMPORTED_MODULE_5__.log.warning(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_因为价格限制而跳过的投稿数量') + _Store__WEBPACK_IMPORTED_MODULE_4__.store.skipDueToFee);
         }
-        if (_Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length === 0) {
+        if (_Store__WEBPACK_IMPORTED_MODULE_4__.store.result.length === 0) {
             return this.noResult();
         }
         // 把抓取结果按照 postid 升序排列
-        _Store__WEBPACK_IMPORTED_MODULE_3__.store.result.sort(_utils_Utils__WEBPACK_IMPORTED_MODULE_11__.Utils.sortByProperty('postId', 'asc'));
-        _Store__WEBPACK_IMPORTED_MODULE_3__.store.date = new Date();
-        _Log__WEBPACK_IMPORTED_MODULE_4__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_抓取文件数量', _Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length.toString()));
-        _Log__WEBPACK_IMPORTED_MODULE_4__.log.success(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_抓取完毕'), 2);
-        _EVT__WEBPACK_IMPORTED_MODULE_5__.EVT.fire('crawlFinish');
+        _Store__WEBPACK_IMPORTED_MODULE_4__.store.result.sort(_utils_Utils__WEBPACK_IMPORTED_MODULE_12__.Utils.sortByProperty('postId', 'asc'));
+        _Store__WEBPACK_IMPORTED_MODULE_4__.store.date = new Date();
+        _Log__WEBPACK_IMPORTED_MODULE_5__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_抓取文件数量', _Store__WEBPACK_IMPORTED_MODULE_4__.store.result.length.toString()));
+        _Log__WEBPACK_IMPORTED_MODULE_5__.log.success(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_抓取完毕'), 2);
+        _EVT__WEBPACK_IMPORTED_MODULE_6__.EVT.fire('crawlFinish');
         // console.log(store.result)
     }
     // 获取投稿的全部评论，把结果合并到 post 的 commentList 里
     // FANBOX 的 post.info 不再返回评论，需要调用评论接口 post.getComments，使用 offset 分页
     async fetchAllComments(post) {
         // 未开启保存评论时不做任何事
-        if (!_setting_Settings__WEBPACK_IMPORTED_MODULE_13__.settings.saveComment) {
+        if (!_setting_Settings__WEBPACK_IMPORTED_MODULE_14__.settings.saveComment) {
             return;
         }
         // commentCount 为 0 的投稿没有评论，不需要请求
@@ -2227,13 +2219,15 @@ class InitPageBase {
         let items = [];
         let nextUrl = null;
         try {
-            await _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.wait();
-            const data = await _API__WEBPACK_IMPORTED_MODULE_7__.API.getPostComments(post.id, 0, limit);
-            _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.addTime();
+            await _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.wait();
+            const data = await _API__WEBPACK_IMPORTED_MODULE_8__.API.getPostComments(post.id, 0, limit);
+            _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.addTime();
             items = data.body.commentList.items;
             nextUrl = data.body.commentList.nextUrl;
         }
         catch (error) {
+            if ((0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_0__.getAutoProfile)() && error?.status === 429)
+                throw error;
             console.log(error);
             return;
         }
@@ -2245,23 +2239,25 @@ class InitPageBase {
         while (page < 20 && (nextUrl || hasMore)) {
             try {
                 page++;
-                await _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.wait();
+                await _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.wait();
                 let list;
                 if (nextUrl) {
-                    const data = await _API__WEBPACK_IMPORTED_MODULE_7__.API.request(nextUrl);
+                    const data = await _API__WEBPACK_IMPORTED_MODULE_8__.API.request(nextUrl);
                     list = data.body.commentList;
                 }
                 else {
-                    const data = await _API__WEBPACK_IMPORTED_MODULE_7__.API.getPostComments(post.id, items.length, limit);
+                    const data = await _API__WEBPACK_IMPORTED_MODULE_8__.API.getPostComments(post.id, items.length, limit);
                     list = data.body.commentList;
                 }
-                _CrawlInterval__WEBPACK_IMPORTED_MODULE_12__.crawlInterval.addTime();
+                _CrawlInterval__WEBPACK_IMPORTED_MODULE_13__.crawlInterval.addTime();
                 items = items.concat(list.items);
                 nextUrl = list.nextUrl;
                 hasMore = list.items.length >= limit;
             }
             catch (error) {
                 // 评论分页请求失败时停止获取更多评论，避免无限重试
+                if ((0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_0__.getAutoProfile)() && error?.status === 429)
+                    throw error;
                 console.log(error);
                 break;
             }
@@ -2280,10 +2276,10 @@ class InitPageBase {
     }
     // 抓取结果为 0 时输出提示
     noResult() {
-        _EVT__WEBPACK_IMPORTED_MODULE_5__.EVT.fire('crawlFinish');
-        _EVT__WEBPACK_IMPORTED_MODULE_5__.EVT.fire('crawlEmpty');
-        _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_抓取结果为零'), 2);
-        _MsgBox__WEBPACK_IMPORTED_MODULE_9__.msgBox.error(_Lang__WEBPACK_IMPORTED_MODULE_0__.lang.transl('_抓取结果为零'));
+        _EVT__WEBPACK_IMPORTED_MODULE_6__.EVT.fire('crawlFinish');
+        _EVT__WEBPACK_IMPORTED_MODULE_6__.EVT.fire('crawlEmpty');
+        _Log__WEBPACK_IMPORTED_MODULE_5__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_抓取结果为零'), 2);
+        _MsgBox__WEBPACK_IMPORTED_MODULE_10__.msgBox.error(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_抓取结果为零'));
     }
 }
 
@@ -2480,10 +2476,13 @@ class InitPostPage extends _InitPageBase__WEBPACK_IMPORTED_MODULE_3__.InitPageBa
     async fetchPost() {
         await _CrawlInterval__WEBPACK_IMPORTED_MODULE_9__.crawlInterval.wait();
         try {
-            const data = await _API__WEBPACK_IMPORTED_MODULE_4__.API.getPost(_utils_Utils__WEBPACK_IMPORTED_MODULE_5__.Utils.getURLPathField(window.location.pathname, 'posts'));
+            const data = await _API__WEBPACK_IMPORTED_MODULE_4__.API.getPost(_utils_Utils__WEBPACK_IMPORTED_MODULE_5__.Utils.getURLPathField(window.location.pathname, 'posts'), (0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_10__.getAutoProfile)() ? 25000 : undefined);
             const post = data.body.post || data.body;
             const autoProfile = (0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_10__.getAutoProfile)();
             if (autoProfile) {
+                if (post.creatorId !== autoProfile.creatorId || String(post.id) !== _utils_Utils__WEBPACK_IMPORTED_MODULE_5__.Utils.getURLPathField(location.pathname, 'posts')) {
+                    throw new Error('表示中の記事と取得対象が一致しません');
+                }
                 this.autoPostDetails = {
                     creatorName: post.user?.name || autoProfile.name,
                     postTitle: post.title,
@@ -2501,7 +2500,9 @@ class InitPostPage extends _InitPageBase__WEBPACK_IMPORTED_MODULE_3__.InitPageBa
             this.afterFetchPost(data);
         }
         catch (error) {
-            console.log(error);
+            if ((0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_10__.getAutoProfile)() && error?.status === 429) {
+                await chrome.runtime.sendMessage({ msg: 'auto_rate' }).catch(() => { });
+            }
             if (error.message) {
                 _Log__WEBPACK_IMPORTED_MODULE_8__.log.error(error.message);
             }
@@ -3563,8 +3564,8 @@ __webpack_require__.r(__webpack_exports__);
 
 
 class RenderCommentsHtml {
-    async render(data) {
-        if (!_setting_Settings__WEBPACK_IMPORTED_MODULE_1__.settings.saveComment ||
+    async render(data, prefs = _setting_Settings__WEBPACK_IMPORTED_MODULE_1__.settings) {
+        if (!prefs.saveComment ||
             !data.commentList ||
             data.commentList.items.length === 0) {
             return '';
@@ -3690,13 +3691,13 @@ __webpack_require__.r(__webpack_exports__);
 class RenderCommentsText {
     extractTextReg = new RegExp(/<[^<>]+>/g);
     // 把评论转换为纯文本，添加到文本内容里
-    render(result, data) {
-        if (!_setting_Settings__WEBPACK_IMPORTED_MODULE_1__.settings.saveComment) {
+    render(result, data, prefs = _setting_Settings__WEBPACK_IMPORTED_MODULE_1__.settings) {
+        if (!prefs.saveComment) {
             return;
         }
         // 评论会在 HTML 文档中渲染的前提：正文存在且正文以 HTML 格式保存
         // 对于正文受价格限制的投稿不会生成 HTML，评论仍以纯文本保存
-        if (data.body && _setting_Settings__WEBPACK_IMPORTED_MODULE_1__.settings.saveText && _setting_Settings__WEBPACK_IMPORTED_MODULE_1__.settings.textFormat === 'html') {
+        if (data.body && prefs.saveText && prefs.textFormat === 'html') {
             return;
         }
         if (!data.commentList || data.commentList.items.length === 0) {
@@ -3795,16 +3796,19 @@ const renderCommentsText = new RenderCommentsText();
 
 __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   SaveData: () => (/* binding */ SaveData),
 /* harmony export */   saveData: () => (/* binding */ saveData)
 /* harmony export */ });
-/* harmony import */ var _Filter__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./Filter */ "./src/ts/Filter.ts");
-/* harmony import */ var _Store__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./Store */ "./src/ts/Store.ts");
-/* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./setting/Settings */ "./src/ts/setting/Settings.ts");
-/* harmony import */ var _Log__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./Log */ "./src/ts/Log.ts");
-/* harmony import */ var _Lang__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ./Lang */ "./src/ts/Lang.ts");
-/* harmony import */ var _MsgBox__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ./MsgBox */ "./src/ts/MsgBox.ts");
-/* harmony import */ var _Tools__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ./Tools */ "./src/ts/Tools.ts");
-/* harmony import */ var _RenderCommentsText__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ./RenderCommentsText */ "./src/ts/RenderCommentsText.ts");
+/* harmony import */ var _auto_AutoSession__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./auto/AutoSession */ "./src/ts/auto/AutoSession.ts");
+/* harmony import */ var _Filter__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./Filter */ "./src/ts/Filter.ts");
+/* harmony import */ var _Store__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./Store */ "./src/ts/Store.ts");
+/* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./setting/Settings */ "./src/ts/setting/Settings.ts");
+/* harmony import */ var _Log__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ./Log */ "./src/ts/Log.ts");
+/* harmony import */ var _Lang__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ./Lang */ "./src/ts/Lang.ts");
+/* harmony import */ var _MsgBox__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ./MsgBox */ "./src/ts/MsgBox.ts");
+/* harmony import */ var _Tools__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ./Tools */ "./src/ts/Tools.ts");
+/* harmony import */ var _RenderCommentsText__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ./RenderCommentsText */ "./src/ts/RenderCommentsText.ts");
+
 
 
 
@@ -3814,10 +3818,22 @@ __webpack_require__.r(__webpack_exports__);
 
 
 class SaveData {
+    selected;
+    prefs;
+    constructor(selected, prefs = _setting_Settings__WEBPACK_IMPORTED_MODULE_3__.settings) {
+        this.selected = selected;
+        this.prefs = prefs;
+    }
+    get includeText() {
+        return this.selected?.kinds?.includes('text') ?? this.prefs.saveText;
+    }
     extractTextReg = new RegExp(/<[^<>]+>/g);
     receive(data) {
-        // console.log(data)
-        this.parsePost(data);
+        const profile = (0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_0__.getAutoProfile)();
+        const parser = profile?.kinds ? new SaveData(profile) : this;
+        const result = parser.parsePost(data);
+        if (result)
+            _Store__WEBPACK_IMPORTED_MODULE_2__.store.addResult(result);
     }
     parsePost(data) {
         // 针对投稿进行检查，决定是否保留它
@@ -3826,7 +3842,7 @@ class SaveData {
         const fee = data.feeRequired;
         const date = data.publishedDatetime;
         const title = data.title;
-        const check = _Filter__WEBPACK_IMPORTED_MODULE_0__.filter.check({ id, creatorId, fee, date, title });
+        const check = _Filter__WEBPACK_IMPORTED_MODULE_1__.filter.check({ id, creatorId, fee, date, title }, this.selected, this.prefs);
         if (!check) {
             return;
         }
@@ -3861,13 +3877,13 @@ class SaveData {
         // 封面图和文本资源的序号是 0，其他文件的序号自增
         // 提取投稿的封面图片
         // 封面图片的序号设置为 0，所以它里面不需要对 index 进行操作
-        if (_setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings.savePostCover) {
+        if (this.prefs.savePostCover && (!this.selected || this.selected.kinds?.includes('image'))) {
             // 移除这部分路径，得到的就是缩略图的原图链接
             const cover = data.coverImageUrl?.replace('/c/1200x630_90_a2_g5', '');
             if (cover) {
                 const { name, ext } = this.getUrlNameAndExt(cover);
                 const r = {
-                    fileID: _Tools__WEBPACK_IMPORTED_MODULE_6__.Tools.createFileId(),
+                    fileID: _Tools__WEBPACK_IMPORTED_MODULE_7__.Tools.createFileId(),
                     name,
                     ext,
                     size: null,
@@ -3880,16 +3896,15 @@ class SaveData {
         }
         // 对于因为价格限制不能抓取文章，在此时返回，但是会保存封面图
         if (data.body === null) {
-            _Store__WEBPACK_IMPORTED_MODULE_1__.store.skipDueToFee++;
-            _Log__WEBPACK_IMPORTED_MODULE_3__.log.warning(_Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_跳过文章因为', `<a href="https://www.fanbox.cc/@${creatorId}/posts/${id}" target="_blank">${title}</a>`) +
-                _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_价格限制') +
+            if (this.selected)
+                return;
+            _Store__WEBPACK_IMPORTED_MODULE_2__.store.skipDueToFee++;
+            _Log__WEBPACK_IMPORTED_MODULE_4__.log.warning(_Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_跳过文章因为', `<a href="https://www.fanbox.cc/@${creatorId}/posts/${id}" target="_blank">${title}</a>`) +
+                _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_价格限制') +
                 ` ${fee}`);
             // 评论是投稿级别的数据，不依赖正文，也可以保存
-            _RenderCommentsText__WEBPACK_IMPORTED_MODULE_7__.renderCommentsText.render(result, data);
-            if (result.files.length > 0) {
-                _Store__WEBPACK_IMPORTED_MODULE_1__.store.addResult(result);
-            }
-            return;
+            _RenderCommentsText__WEBPACK_IMPORTED_MODULE_8__.renderCommentsText.render(result, data, this.prefs);
+            return result.files.length > 0 ? result : undefined;
         }
         // 非 article 投稿都有 text 字段，这这里统一提取里面的链接
         // 但是因为正则没有分组，所以非 article 投稿中如果有多个链接，可能会有遗漏，待考
@@ -3905,9 +3920,9 @@ class SaveData {
             if (text) {
                 const links = this.getTextLinks(text);
                 result.textContent.text = result.textContent.text.concat(links);
-                result.textContent.fileID = _Tools__WEBPACK_IMPORTED_MODULE_6__.Tools.createFileId();
+                result.textContent.fileID = _Tools__WEBPACK_IMPORTED_MODULE_7__.Tools.createFileId();
                 // 保存文章正文里的文字
-                if (_setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings.saveText) {
+                if (this.includeText) {
                     result.textContent.text.push(text);
                 }
             }
@@ -3947,14 +3962,14 @@ class SaveData {
             for (const link of linkTexts) {
                 const links = this.getTextLinks(link);
                 result.textContent.text = result.textContent.text.concat(links);
-                result.textContent.fileID = _Tools__WEBPACK_IMPORTED_MODULE_6__.Tools.createFileId();
+                result.textContent.fileID = _Tools__WEBPACK_IMPORTED_MODULE_7__.Tools.createFileId();
             }
             // 如果有链接，则添加一个空字符串，使其占据一行
             // 这样可以让链接和下面的正文部分之间有一个空行
             if (result.textContent.text.length > 0) {
                 result.textContent.text.push('');
             }
-            if (_setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings.saveText && text) {
+            if (this.includeText && text) {
                 result.textContent.text.push(text);
             }
             // 保存图片资源
@@ -3988,9 +4003,9 @@ class SaveData {
             }
             const embedLinks = this.getEmbedLinks(embedDataArr, data.id);
             result.textContent.text = result.textContent.text.concat(embedLinks);
-            result.textContent.fileID = _Tools__WEBPACK_IMPORTED_MODULE_6__.Tools.createFileId();
+            result.textContent.fileID = _Tools__WEBPACK_IMPORTED_MODULE_7__.Tools.createFileId();
             // 保存嵌入的 URL，只能保存到文本
-            if (_setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings.saveLink) {
+            if (this.prefs.saveLink) {
                 const urlArr = [];
                 for (const val of Object.values(data.body.urlEmbedMap)) {
                     if (val.type === 'default') {
@@ -4019,7 +4034,7 @@ class SaveData {
                 }
                 if (urlArr.length > 0) {
                     result.textContent.text = result.textContent.text.concat(urlArr.join('\n\n'));
-                    result.textContent.fileID = _Tools__WEBPACK_IMPORTED_MODULE_6__.Tools.createFileId();
+                    result.textContent.fileID = _Tools__WEBPACK_IMPORTED_MODULE_7__.Tools.createFileId();
                 }
             }
         }
@@ -4093,51 +4108,57 @@ class SaveData {
             ];
             const embedLinks = this.getEmbedLinks(embedDataArr, data.id);
             result.textContent.text = result.textContent.text.concat(embedLinks);
-            result.textContent.fileID = _Tools__WEBPACK_IMPORTED_MODULE_6__.Tools.createFileId();
+            result.textContent.fileID = _Tools__WEBPACK_IMPORTED_MODULE_7__.Tools.createFileId();
+        }
+        if (this.selected && !this.includeText) {
+            result.textContent.text = [];
+            return result;
         }
         // 保存投稿中的评论
         // 评论不依赖投稿正文，正文之外的信息（链接等）可能包含在评论里
-        _RenderCommentsText__WEBPACK_IMPORTED_MODULE_7__.renderCommentsText.render(result, data);
-        if (_setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings.saveText && _setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings.textFormat === 'html') {
+        _RenderCommentsText__WEBPACK_IMPORTED_MODULE_8__.renderCommentsText.render(result, data, this.prefs);
+        if (this.includeText && this.prefs.textFormat === 'html') {
             result.textContent.ext = 'html';
             result.textContent.htmlData = data;
-            result.textContent.fileID ||= _Tools__WEBPACK_IMPORTED_MODULE_6__.Tools.createFileId();
+            result.textContent.fileID ||= _Tools__WEBPACK_IMPORTED_MODULE_7__.Tools.createFileId();
         }
         // 检查文本里是否含有网址
         let findURL = result.textContent.text.some((text) => /https?:\/\//.test(text));
         if (findURL) {
             // 如果有外链，则在文件名前面添加 links-
             result.textContent.name = 'links-' + result.textContent.name;
-            _MsgBox__WEBPACK_IMPORTED_MODULE_5__.msgBox.once('tipLinktext', _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_提示会把外链保存到文件'));
+            if (!this.selected)
+                _MsgBox__WEBPACK_IMPORTED_MODULE_6__.msgBox.once('tipLinktext', _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_提示会把外链保存到文件'));
         }
         if (result.textContent.ext === 'txt' &&
             result.textContent.text.length > 0) {
             // 对于 TXT 文件，在内容的开头添加文章标题
             result.textContent.text.unshift(data.title + '\r\n');
         }
-        _Store__WEBPACK_IMPORTED_MODULE_1__.store.addResult(result);
+        return result;
     }
     getImageData(imageData, index) {
-        if (_Filter__WEBPACK_IMPORTED_MODULE_0__.filter.check({
+        if (_Filter__WEBPACK_IMPORTED_MODULE_1__.filter.check({
             ext: imageData.extension,
-        })) {
+        }, this.selected, this.prefs)) {
             return {
                 fileID: imageData.id,
+                quality: this.selected || this.prefs.imageSize === 'original' ? 'original' : 'thumbnail',
                 name: imageData.id,
                 ext: imageData.extension,
                 size: null,
                 index,
-                url: imageData[_setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings.imageSize === 'original' ? 'originalUrl' : 'thumbnailUrl'],
-                retryUrl: imageData.thumbnailUrl,
+                url: imageData[this.selected || this.prefs.imageSize === 'original' ? 'originalUrl' : 'thumbnailUrl'],
+                retryUrl: this.selected || this.prefs.saveToSpool ? null : imageData.thumbnailUrl,
             };
         }
         return null;
     }
     getFileData(fileData, index) {
-        if (_Filter__WEBPACK_IMPORTED_MODULE_0__.filter.check({
+        if (_Filter__WEBPACK_IMPORTED_MODULE_1__.filter.check({
             ext: fileData.extension,
             name: fileData.name,
-        })) {
+        }, this.selected, this.prefs)) {
             return {
                 fileID: fileData.id,
                 name: fileData.name,
@@ -4153,7 +4174,7 @@ class SaveData {
     // 从文本里提取链接
     getTextLinks(text) {
         const links = [];
-        if (!_setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings.saveLink) {
+        if (!this.prefs.saveLink) {
             return links;
         }
         // 一个段落里可能包含多个链接（啊好麻烦），所以用换行符来尝试分割一下
@@ -4173,12 +4194,12 @@ class SaveData {
     // 从嵌入的资源里，获取资源的原网址
     getEmbedLinks(dataArr, postId) {
         const links = [];
-        if (!_setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings.saveLink) {
+        if (!this.prefs.saveLink) {
             return links;
         }
         for (const data of dataArr) {
             const [serviceProvider, contentId] = data;
-            links.push(_Tools__WEBPACK_IMPORTED_MODULE_6__.Tools.getEmbedUrl(serviceProvider, contentId));
+            links.push(_Tools__WEBPACK_IMPORTED_MODULE_7__.Tools.getEmbedUrl(serviceProvider, contentId));
         }
         return links;
     }
@@ -4534,6 +4555,49 @@ class Store {
 }
 const store = new Store();
 
+
+
+/***/ },
+
+/***/ "./src/ts/SupportingCreators.ts"
+/*!**************************************!*\
+  !*** ./src/ts/SupportingCreators.ts ***!
+  \**************************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   getSupportingCreators: () => (/* binding */ getSupportingCreators)
+/* harmony export */ });
+// Accept legacy and current plan.listSupporting responses (upstream 4a51913).
+function getSupportingCreators(body) {
+    const root = body;
+    const entries = Array.isArray(body)
+        ? body
+        : Array.isArray(root?.supportingPlans)
+            ? root.supportingPlans
+            : Array.isArray(root?.plans)
+                ? root.plans
+                : null;
+    if (!entries)
+        throw new Error('支援中の一覧の形式を読み取れませんでした');
+    const creators = [];
+    for (const entry of entries) {
+        const plans = Array.isArray(entry?.plans) ? entry.plans : [entry];
+        for (const plan of plans) {
+            if (typeof plan?.creatorId !== 'string')
+                continue;
+            creators.push({
+                creatorId: plan.creatorId,
+                name: plan.user?.name || entry?.user?.name || plan.creatorId,
+            });
+        }
+    }
+    if (entries.length > 0 && creators.length === 0) {
+        throw new Error('支援中のクリエイター情報を読み取れませんでした');
+    }
+    return [...new Map(creators.map((c) => [c.creatorId, c])).values()];
+}
 
 
 /***/ },
@@ -5121,37 +5185,27 @@ new UnifiedURL();
 (__unused_webpack_module, __webpack_exports__, __webpack_require__) {
 
 __webpack_require__.r(__webpack_exports__);
-/* harmony import */ var _API__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../API */ "./src/ts/API.ts");
-/* harmony import */ var _AutoTypes__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./AutoTypes */ "./src/ts/auto/AutoTypes.ts");
+/* harmony import */ var _AutoTypes__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./AutoTypes */ "./src/ts/auto/AutoTypes.ts");
+/* harmony import */ var _manager_Pages__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ../manager/Pages */ "./src/ts/manager/Pages.ts");
+/* harmony import */ var _manager_Protocol__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../manager/Protocol */ "./src/ts/manager/Protocol.ts");
+
 
 
 async function findNewPosts(profile, until, delayMs) {
-    const pages = await _API__WEBPACK_IMPORTED_MODULE_0__.API.request(`https://api.fanbox.cc/post.paginateCreator?creatorId=${encodeURIComponent(profile.creatorId)}`);
-    if (!Array.isArray(pages.body?.pageUrls)) {
-        throw new Error('FANBOX returned an unexpected page list');
-    }
+    const pages = await (0,_manager_Pages__WEBPACK_IMPORTED_MODULE_1__.pageList)(profile.creatorId);
     const result = [];
-    const pageURLs = pages.body.pageUrls.filter((_, index) => index % 30 === 0);
-    for (const pageURL of pageURLs) {
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-        const url = new URL(pageURL);
-        if (url.origin !== 'https://api.fanbox.cc') {
-            throw new Error('FANBOX returned an unexpected page URL');
-        }
-        url.searchParams.set('limit', '300');
-        const data = await _API__WEBPACK_IMPORTED_MODULE_0__.API.request(url.href);
-        const posts = data.body?.posts;
-        if (!Array.isArray(posts)) {
-            throw new Error('FANBOX returned an unexpected post list');
-        }
+    const seen = new Set();
+    for (let page = 0; page < pages.length; page++) {
+        const posts = await (0,_manager_Pages__WEBPACK_IMPORTED_MODULE_1__.pagePosts)(pages, page, delayMs);
         for (const post of posts) {
             const published = Date.parse(post.publishedDatetime);
             if (!Number.isFinite(published)) {
                 throw new Error('FANBOX returned an invalid post date');
             }
-            if (published > profile.since &&
+            if (!seen.has(post.id) && published > profile.since &&
                 published <= until &&
-                (0,_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.matchesAutoFee)(profile, post.feeRequired)) {
+                (0,_AutoTypes__WEBPACK_IMPORTED_MODULE_0__.matchesAutoFee)(profile, post.feeRequired)) {
+                seen.add(post.id);
                 result.push({
                     creatorId: profile.creatorId,
                     postId: post.id,
@@ -5179,7 +5233,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     void findNewPosts(message.profile, message.until, message.delayMs)
         .then((posts) => sendResponse({ posts }))
         .catch((error) => sendResponse({
-        error: error instanceof Error ? error.message : String(error),
+        error: (0,_manager_Protocol__WEBPACK_IMPORTED_MODULE_2__.classify)(error),
     }));
     return true;
 });
@@ -5260,14 +5314,14 @@ __webpack_require__.r(__webpack_exports__);
 
 
 class CreateHtmlDocument {
-    async create(data, result, useRemoteSources = false) {
+    async create(data, result, useRemoteSources = false, prefs = _setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings, taskDate) {
         const postUrl = `https://www.fanbox.cc/@${encodeURIComponent(data.creatorId)}/posts/${encodeURIComponent(data.id)}`;
         const safePostUrl = this.getSafeExternalUrl(postUrl);
         const commonResult = this.getCommonResult(result);
         const htmlPath = _FileName__WEBPACK_IMPORTED_MODULE_3__.fileName.getFileName({
             ...commonResult,
             ...result.textContent,
-        });
+        }, prefs, taskDate);
         let coverHtml = '';
         let body = '';
         const cover = result.files.find((file) => file.index === 0);
@@ -5284,7 +5338,7 @@ class CreateHtmlDocument {
                         if (!image) {
                             return '';
                         }
-                        return this.renderPostImage(image, result, commonResult, htmlPath, useRemoteSources);
+                        return this.renderPostImage(image, result, commonResult, htmlPath, useRemoteSources, prefs);
                     }
                     if (block.type === 'file') {
                         const file = data.body.fileMap[block.fileId];
@@ -5302,7 +5356,7 @@ class CreateHtmlDocument {
                         const url = _Tools__WEBPACK_IMPORTED_MODULE_0__.Tools.getEmbedUrl(embed.serviceProvider, embed.contentId);
                         return this.renderExternalLink(url, url, 'embed');
                     }
-                    if (block.type !== 'url_embed' || !_setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings.saveLink) {
+                    if (block.type !== 'url_embed' || !prefs.saveLink) {
                         return '';
                     }
                     const urlEmbed = data.body.urlEmbedMap[block.urlEmbedId];
@@ -5344,7 +5398,7 @@ class CreateHtmlDocument {
                 if (data.type === 'image') {
                     body =
                         data.body.images
-                            .map((image) => this.renderPostImage(image, result, commonResult, htmlPath, useRemoteSources))
+                            .map((image) => this.renderPostImage(image, result, commonResult, htmlPath, useRemoteSources, prefs))
                             .join('\n') + body;
                 }
                 else if (data.type === 'file') {
@@ -5362,7 +5416,7 @@ class CreateHtmlDocument {
             const coverPath = _FileName__WEBPACK_IMPORTED_MODULE_3__.fileName.getFileName({
                 ...commonResult,
                 ...cover,
-            });
+            }, prefs, taskDate);
             const relativeCoverPath = this.getRelativePath(htmlPath, coverPath);
             if (useRemoteSources) {
                 if (!body.includes(cover.url)) {
@@ -5373,7 +5427,7 @@ class CreateHtmlDocument {
                 coverHtml = this.renderImageSource(relativeCoverPath, cover.name);
             }
         }
-        const commentsHtml = await _RenderCommentsHtml__WEBPACK_IMPORTED_MODULE_4__.renderCommentsHtml.render(data);
+        const commentsHtml = await _RenderCommentsHtml__WEBPACK_IMPORTED_MODULE_4__.renderCommentsHtml.render(data, prefs);
         return `<!doctype html>
 <html lang="en">
 <head>
@@ -5439,7 +5493,7 @@ class CreateHtmlDocument {
             tags: result.tags,
         };
     }
-    renderPostImage(image, result, commonResult, htmlPath, useRemoteSources) {
+    renderPostImage(image, result, commonResult, htmlPath, useRemoteSources, prefs = _setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings) {
         const downloadedImage = result.files.find((file) => file.fileID === image.id);
         if (downloadedImage) {
             if (useRemoteSources) {
@@ -5451,7 +5505,7 @@ class CreateHtmlDocument {
             });
             return this.renderImageSource(this.getRelativePath(htmlPath, imagePath), image.id);
         }
-        return this.renderImage(image[_setting_Settings__WEBPACK_IMPORTED_MODULE_2__.settings.imageSize === 'original' ? 'originalUrl' : 'thumbnailUrl'], image.id);
+        return this.renderImage(image[prefs.imageSize === 'original' ? 'originalUrl' : 'thumbnailUrl'], image.id);
     }
     getRelativePath(fromFile, toFile) {
         const from = fromFile.replace(/\\/g, '/').split('/');
@@ -5683,15 +5737,17 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   Download: () => (/* binding */ Download)
 /* harmony export */ });
-/* harmony import */ var _EVT__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../EVT */ "./src/ts/EVT.ts");
-/* harmony import */ var _FileName__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ../FileName */ "./src/ts/FileName.ts");
-/* harmony import */ var _ProgressBar__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../ProgressBar */ "./src/ts/ProgressBar.ts");
-/* harmony import */ var _DownloadRecord__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./DownloadRecord */ "./src/ts/download/DownloadRecord.ts");
-/* harmony import */ var _Lang__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ../Lang */ "./src/ts/Lang.ts");
-/* harmony import */ var _Log__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ../Log */ "./src/ts/Log.ts");
-/* harmony import */ var _States__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ../States */ "./src/ts/States.ts");
-/* harmony import */ var _DownloadInterval__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ./DownloadInterval */ "./src/ts/download/DownloadInterval.ts");
-/* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ../setting/Settings */ "./src/ts/setting/Settings.ts");
+/* harmony import */ var _spool_SpoolIdentity__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../spool/SpoolIdentity */ "./src/ts/spool/SpoolIdentity.ts");
+/* harmony import */ var _EVT__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ../EVT */ "./src/ts/EVT.ts");
+/* harmony import */ var _FileName__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../FileName */ "./src/ts/FileName.ts");
+/* harmony import */ var _ProgressBar__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ../ProgressBar */ "./src/ts/ProgressBar.ts");
+/* harmony import */ var _DownloadRecord__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ./DownloadRecord */ "./src/ts/download/DownloadRecord.ts");
+/* harmony import */ var _Lang__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ../Lang */ "./src/ts/Lang.ts");
+/* harmony import */ var _Log__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ../Log */ "./src/ts/Log.ts");
+/* harmony import */ var _States__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ../States */ "./src/ts/States.ts");
+/* harmony import */ var _DownloadInterval__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ./DownloadInterval */ "./src/ts/download/DownloadInterval.ts");
+/* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_9__ = __webpack_require__(/*! ../setting/Settings */ "./src/ts/setting/Settings.ts");
+
 // 下载文件，并发送给浏览器下载
 
 
@@ -5713,7 +5769,7 @@ class Download {
     arg;
     fileName = '';
     bindEvents() {
-        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.downloadSuccess, (event) => {
+        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.list.downloadSuccess, (event) => {
             const donwloadSuccessData = event.detail.data;
             if (donwloadSuccessData.url === this.arg.data.url) {
                 this.setProgressBar(1024, 1024);
@@ -5723,15 +5779,15 @@ class Download {
     // 跳过下载这个文件。可以传入用于提示的文本
     skipDownload(data, msg) {
         if (msg) {
-            _Log__WEBPACK_IMPORTED_MODULE_5__.log.warning(msg);
+            _Log__WEBPACK_IMPORTED_MODULE_6__.log.warning(msg);
         }
-        if (_States__WEBPACK_IMPORTED_MODULE_6__.states.downloading) {
-            _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.fire('skipDownload', data);
+        if (_States__WEBPACK_IMPORTED_MODULE_7__.states.downloading) {
+            _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.fire('skipDownload', data);
         }
     }
     // 设置进度条信息
     setProgressBar(loaded, total) {
-        _ProgressBar__WEBPACK_IMPORTED_MODULE_2__.progressBar.setProgress(this.progressBarIndex, {
+        _ProgressBar__WEBPACK_IMPORTED_MODULE_3__.progressBar.setProgress(this.progressBarIndex, {
             name: this.fileName,
             loaded: loaded,
             total: total,
@@ -5739,34 +5795,20 @@ class Download {
     }
     // 下载文件
     async download(arg) {
-        this.fileName = _FileName__WEBPACK_IMPORTED_MODULE_1__.fileName.getFileName(arg.data);
-        if (_setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.saveToSpool) {
-            await _DownloadInterval__WEBPACK_IMPORTED_MODULE_7__.downloadInterval.wait();
+        this.fileName = _FileName__WEBPACK_IMPORTED_MODULE_2__.fileName.getFileName(arg.data);
+        if (_setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.saveToSpool) {
+            await _DownloadInterval__WEBPACK_IMPORTED_MODULE_8__.downloadInterval.wait();
             this.setProgressBar(0, 0);
             try {
                 const result = arg.data;
                 const generated = 'text' in result;
-                // A PNG attachment is still a file; keep the same identity as the proof intake.
-                const image = !generated && (result.index === 0 || new URL(result.url).pathname.includes('/images/post/'));
-                const fileId = generated ? `file:text-${result.ext}`
-                    : `${image ? 'image' : 'file'}:${result.index === 0 ? 'cover' : result.fileID}`;
                 const response = await chrome.runtime.sendMessage({
                     msg: 'spool_save', id: arg.id, taskBatch: arg.taskBatch, originalURL: result.url,
-                    file: {
-                        postId: result.postId, fileId,
-                        fileName: generated ? `text.${result.ext}` : image ? `${result.postId}-${result.index === 0 ? 'cover' : result.fileID}.${result.ext}` : `${result.name}.${result.ext}`,
-                        expectedSize: result.size, url: generated ? await this.getEagleURL(result.url) : result.url,
-                        registration: {
-                            fileName: this.fileName,
-                            website: `https://www.fanbox.cc/@${encodeURIComponent(result.createID)}/posts/${encodeURIComponent(result.postId)}`,
-                            tags: result.tags ? result.tags.split(',').filter(Boolean) : [],
-                            ...(image ? { imageIndex: result.index } : {}),
-                        },
-                    },
+                    file: (0,_spool_SpoolIdentity__WEBPACK_IMPORTED_MODULE_0__.spoolFile)(result, this.fileName, generated ? await this.getEagleURL(result.url) : result.url),
                 });
                 if (!response?.receipt || response.error)
                     throw new Error(response?.error || '保存確認が返りませんでした');
-                _Log__WEBPACK_IMPORTED_MODULE_5__.log.success(`ミニPCへ保存済み / Eagle${response.receipt.eagleState === 'done' ? '登録済み' : '登録待ち'}: ${this.fileName}`);
+                _Log__WEBPACK_IMPORTED_MODULE_6__.log.success(`ミニPCへ保存済み / Eagle${response.receipt.eagleState === 'done' ? '登録済み' : '登録待ち'}: ${this.fileName}`);
             }
             catch (error) {
                 this.eagleError(arg.data.url, arg.id, arg.taskBatch, error);
@@ -5776,19 +5818,19 @@ class Download {
         // 检查是否是重复文件
         const url = arg.data.url;
         if (this.arg.saveToEagle || !url.startsWith('blob')) {
-            const duplicate = await _DownloadRecord__WEBPACK_IMPORTED_MODULE_3__.downloadRecord.checkDeduplication(arg.data, this.arg.saveToEagle);
+            const duplicate = await _DownloadRecord__WEBPACK_IMPORTED_MODULE_4__.downloadRecord.checkDeduplication(arg.data, this.arg.saveToEagle);
             if (duplicate) {
                 return this.skipDownload({
                     id: arg.id,
                     reason: 'duplicate',
-                }, _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_跳过下载因为重复文件', this.fileName));
+                }, _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_跳过下载因为重复文件', this.fileName));
             }
         }
-        if (this.arg.saveToEagle && _setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.deduplication) {
+        if (this.arg.saveToEagle && _setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.deduplication) {
             try {
                 if (await this.checkExistingInEagle(arg)) {
-                    await _DownloadRecord__WEBPACK_IMPORTED_MODULE_3__.downloadRecord.recordEagleSuccess(_DownloadRecord__WEBPACK_IMPORTED_MODULE_3__.downloadRecord.getEagleRecordKey(arg.data));
-                    return this.skipDownload({ id: arg.id, reason: 'duplicate' }, _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_跳过下载因为重复文件', this.fileName));
+                    await _DownloadRecord__WEBPACK_IMPORTED_MODULE_4__.downloadRecord.recordEagleSuccess(_DownloadRecord__WEBPACK_IMPORTED_MODULE_4__.downloadRecord.getEagleRecordKey(arg.data));
+                    return this.skipDownload({ id: arg.id, reason: 'duplicate' }, _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_跳过下载因为重复文件', this.fileName));
                 }
             }
             catch (error) {
@@ -5796,7 +5838,7 @@ class Download {
                 return;
             }
         }
-        await _DownloadInterval__WEBPACK_IMPORTED_MODULE_7__.downloadInterval.wait();
+        await _DownloadInterval__WEBPACK_IMPORTED_MODULE_8__.downloadInterval.wait();
         // 重设当前下载栏的信息
         this.setProgressBar(0, 0);
         if (this.arg.saveToEagle) {
@@ -5874,7 +5916,7 @@ class Download {
             fileName,
             id,
             taskBatch,
-            recordKey: _DownloadRecord__WEBPACK_IMPORTED_MODULE_3__.downloadRecord.getEagleRecordKey(this.arg.data),
+            recordKey: _DownloadRecord__WEBPACK_IMPORTED_MODULE_4__.downloadRecord.getEagleRecordKey(this.arg.data),
             website: `https://www.fanbox.cc/@${encodeURIComponent(this.arg.data.createID)}/posts/${encodeURIComponent(this.arg.data.postId)}`,
         };
         chrome.runtime.sendMessage(sendData);
@@ -5903,24 +5945,26 @@ class Download {
 (__unused_webpack_module, __webpack_exports__, __webpack_require__) {
 
 __webpack_require__.r(__webpack_exports__);
-/* harmony import */ var _EVT__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../EVT */ "./src/ts/EVT.ts");
-/* harmony import */ var _Tools__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ../Tools */ "./src/ts/Tools.ts");
-/* harmony import */ var _Store__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../Store */ "./src/ts/Store.ts");
-/* harmony import */ var _Log__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ../Log */ "./src/ts/Log.ts");
-/* harmony import */ var _Lang__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ../Lang */ "./src/ts/Lang.ts");
-/* harmony import */ var _Colors__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ../Colors */ "./src/ts/Colors.ts");
-/* harmony import */ var _Download__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ./Download */ "./src/ts/download/Download.ts");
-/* harmony import */ var _ProgressBar__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ../ProgressBar */ "./src/ts/ProgressBar.ts");
-/* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ../setting/Settings */ "./src/ts/setting/Settings.ts");
-/* harmony import */ var _States__WEBPACK_IMPORTED_MODULE_9__ = __webpack_require__(/*! ../States */ "./src/ts/States.ts");
-/* harmony import */ var _ShowSkipCount__WEBPACK_IMPORTED_MODULE_10__ = __webpack_require__(/*! ./ShowSkipCount */ "./src/ts/download/ShowSkipCount.ts");
-/* harmony import */ var _MsgBox__WEBPACK_IMPORTED_MODULE_11__ = __webpack_require__(/*! ../MsgBox */ "./src/ts/MsgBox.ts");
-/* harmony import */ var _DownloadStates__WEBPACK_IMPORTED_MODULE_12__ = __webpack_require__(/*! ./DownloadStates */ "./src/ts/download/DownloadStates.ts");
-/* harmony import */ var _DownloadRecord__WEBPACK_IMPORTED_MODULE_13__ = __webpack_require__(/*! ./DownloadRecord */ "./src/ts/download/DownloadRecord.ts");
-/* harmony import */ var _Toast__WEBPACK_IMPORTED_MODULE_14__ = __webpack_require__(/*! ../Toast */ "./src/ts/Toast.ts");
-/* harmony import */ var _Config__WEBPACK_IMPORTED_MODULE_15__ = __webpack_require__(/*! ../Config */ "./src/ts/Config.ts");
-/* harmony import */ var _GetTotalDownload__WEBPACK_IMPORTED_MODULE_16__ = __webpack_require__(/*! ./GetTotalDownload */ "./src/ts/download/GetTotalDownload.ts");
-/* harmony import */ var _CreateHtmlDocument__WEBPACK_IMPORTED_MODULE_17__ = __webpack_require__(/*! ./CreateHtmlDocument */ "./src/ts/download/CreateHtmlDocument.ts");
+/* harmony import */ var _auto_AutoSession__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../auto/AutoSession */ "./src/ts/auto/AutoSession.ts");
+/* harmony import */ var _EVT__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ../EVT */ "./src/ts/EVT.ts");
+/* harmony import */ var _Tools__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../Tools */ "./src/ts/Tools.ts");
+/* harmony import */ var _Store__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ../Store */ "./src/ts/Store.ts");
+/* harmony import */ var _Log__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ../Log */ "./src/ts/Log.ts");
+/* harmony import */ var _Lang__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ../Lang */ "./src/ts/Lang.ts");
+/* harmony import */ var _Colors__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ../Colors */ "./src/ts/Colors.ts");
+/* harmony import */ var _Download__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ./Download */ "./src/ts/download/Download.ts");
+/* harmony import */ var _ProgressBar__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ../ProgressBar */ "./src/ts/ProgressBar.ts");
+/* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_9__ = __webpack_require__(/*! ../setting/Settings */ "./src/ts/setting/Settings.ts");
+/* harmony import */ var _States__WEBPACK_IMPORTED_MODULE_10__ = __webpack_require__(/*! ../States */ "./src/ts/States.ts");
+/* harmony import */ var _ShowSkipCount__WEBPACK_IMPORTED_MODULE_11__ = __webpack_require__(/*! ./ShowSkipCount */ "./src/ts/download/ShowSkipCount.ts");
+/* harmony import */ var _MsgBox__WEBPACK_IMPORTED_MODULE_12__ = __webpack_require__(/*! ../MsgBox */ "./src/ts/MsgBox.ts");
+/* harmony import */ var _DownloadStates__WEBPACK_IMPORTED_MODULE_13__ = __webpack_require__(/*! ./DownloadStates */ "./src/ts/download/DownloadStates.ts");
+/* harmony import */ var _DownloadRecord__WEBPACK_IMPORTED_MODULE_14__ = __webpack_require__(/*! ./DownloadRecord */ "./src/ts/download/DownloadRecord.ts");
+/* harmony import */ var _Toast__WEBPACK_IMPORTED_MODULE_15__ = __webpack_require__(/*! ../Toast */ "./src/ts/Toast.ts");
+/* harmony import */ var _Config__WEBPACK_IMPORTED_MODULE_16__ = __webpack_require__(/*! ../Config */ "./src/ts/Config.ts");
+/* harmony import */ var _GetTotalDownload__WEBPACK_IMPORTED_MODULE_17__ = __webpack_require__(/*! ./GetTotalDownload */ "./src/ts/download/GetTotalDownload.ts");
+/* harmony import */ var _CreateHtmlDocument__WEBPACK_IMPORTED_MODULE_18__ = __webpack_require__(/*! ./CreateHtmlDocument */ "./src/ts/download/CreateHtmlDocument.ts");
+
 // 下载控制
 
 
@@ -5945,7 +5989,7 @@ class DownloadControl {
         this.createDownloadArea();
         this.bindEvents();
         const skipTipWrap = this.wrapper.querySelector('.skip_tip');
-        new _ShowSkipCount__WEBPACK_IMPORTED_MODULE_10__.ShowSkipCount(skipTipWrap);
+        new _ShowSkipCount__WEBPACK_IMPORTED_MODULE_11__.ShowSkipCount(skipTipWrap);
     }
     downloadThread = 2; // 同时下载的线程数
     taskBatch = 0; // 标记任务批次，每次重新下载时改变它的值，传递给后台使其知道这是一次新的下载
@@ -5958,11 +6002,11 @@ class DownloadControl {
     stop = false; // 是否停止下载
     pause = false; // 是否暂停下载
     bindEvents() {
-        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.crawlStart, () => {
+        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.list.crawlStart, () => {
             this.hideDownloadArea();
             this.reset();
         });
-        for (const ev of [_EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.crawlFinish, _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.resume]) {
+        for (const ev of [_EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.list.crawlFinish, _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.list.resume]) {
             window.addEventListener(ev, (ev) => {
                 // 当恢复了未完成的抓取数据时，将下载状态设置为暂停
                 this.pause = ev.type === 'resume';
@@ -5972,7 +6016,7 @@ class DownloadControl {
                 }, 0);
             });
         }
-        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.skipDownload, (ev) => {
+        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.list.skipDownload, (ev) => {
             // 跳过下载的文件不会触发 downloadSuccess 事件
             const data = ev.detail.data;
             this.downloadSuccess(data);
@@ -5982,21 +6026,21 @@ class DownloadControl {
             if (!this.taskBatch) {
                 return;
             }
-            if (msg.data?.source === 'spool' && msg.data.taskBatch !== this.taskBatch)
+            if (msg.data?.source && msg.data.taskBatch !== this.taskBatch)
                 return;
             if (msg.msg === 'eagle_error') {
                 const error = msg.err || 'unknown error';
-                const prefix = _setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.saveToSpool ? 'ミニPCへの保存に失敗しました' : 'Eagle registration failed';
-                _Log__WEBPACK_IMPORTED_MODULE_3__.log.error(`${prefix}: ${error}`);
-                _MsgBox__WEBPACK_IMPORTED_MODULE_11__.msgBox.once('eagleError', `${prefix}: ${_Tools__WEBPACK_IMPORTED_MODULE_1__.Tools.escapeHtml(error)}`, 'error');
+                const prefix = _setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.saveToSpool ? 'ミニPCへの保存に失敗しました' : 'Eagle registration failed';
+                _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(`${prefix}: ${error}`);
+                _MsgBox__WEBPACK_IMPORTED_MODULE_12__.msgBox.once('eagleError', `${prefix}: ${_Tools__WEBPACK_IMPORTED_MODULE_2__.Tools.escapeHtml(error)}`, 'error');
                 this.stopDownload();
                 return;
             }
             // 丢失文件名的情况。对于下载器动态创建的 Blob URL，文件名会是 UUID
             // 对于 Fanbox 原有的 URL，文件名会是 URL 最后一段路径（浏览器会把这段作为默认的文件名）
             if (msg.data?.uuid) {
-                _Log__WEBPACK_IMPORTED_MODULE_3__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_uuid'), 1, false, 'filenameUUID');
-                _MsgBox__WEBPACK_IMPORTED_MODULE_11__.msgBox.once('uuidTip', _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_uuid'), 'show');
+                _Log__WEBPACK_IMPORTED_MODULE_4__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_uuid'), 1, false, 'filenameUUID');
+                _MsgBox__WEBPACK_IMPORTED_MODULE_12__.msgBox.once('uuidTip', _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_uuid'), 'show');
                 this.pauseDownload();
             }
             // 文件下载成功
@@ -6005,7 +6049,7 @@ class DownloadControl {
                     void this.recordEagleSuccess(msg.data);
                     return;
                 }
-                _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.fire('downloadSuccess', msg.data);
+                _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.fire('downloadSuccess', msg.data);
                 this.downloadSuccess(msg.data);
             }
             else if (msg.msg === 'download_err') {
@@ -6014,38 +6058,38 @@ class DownloadControl {
                 // 用户在浏览器弹出“另存为”对话框时取消保存
                 // 用户让 IDM 转接这个下载时
                 if (msg.err === 'USER_CANCELED') {
-                    _Log__WEBPACK_IMPORTED_MODULE_3__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_user_canceled_tip', msg.data.url, msg.err || 'unknown'));
+                    _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_user_canceled_tip', msg.data.url, msg.err || 'unknown'));
                     this.downloadSuccess(msg.data);
                     return;
                 }
                 else if (msg.err === 'SERVER_BAD_CONTENT') {
                     // 404 错误不重试下载
-                    _Log__WEBPACK_IMPORTED_MODULE_3__.log.error(`${msg.data.url} Download error! Code: ${msg.err}. 404: file does not exist.`);
+                    _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(`${msg.data.url} Download error! Code: ${msg.err}. 404: file does not exist.`);
                 }
                 else if (msg.err === 'SERVER_FAILED') {
                     // 通常是 500 错误，尝试重试下载
-                    _Log__WEBPACK_IMPORTED_MODULE_3__.log.error(`${msg.data.url} Download error! Code: ${msg.err}. This is a server-side error, not a downloader bug. The downloader will retry the download.`);
+                    _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(`${msg.data.url} Download error! Code: ${msg.err}. This is a server-side error, not a downloader bug. The downloader will retry the download.`);
                     this.downloadError(msg.data, msg.err);
                 }
                 else {
                     // 其他错误
-                    _Log__WEBPACK_IMPORTED_MODULE_3__.log.error(`${msg.data.url} Download error! Code: ${msg.err}. Will try again later.`);
+                    _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(`${msg.data.url} Download error! Code: ${msg.err}. Will try again later.`);
                     // 重新下载这个文件
                     this.downloadError(msg.data, msg.err);
                 }
-                _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.fire('downloadError');
+                _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.fire('downloadError');
             }
         });
-        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.list.downloadComplete, () => {
-            const completeText = _setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.saveToSpool ? 'ミニPCへの保存受付完了（Eagle登録は状態一覧で確認）' : this.saveToEagle
-                ? _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_Eagle登録受付完了')
-                : _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_下载完毕2');
-            const completeLog = _setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.saveToSpool ? 'ミニPCへの保存受付完了（Eagle登録は状態一覧で確認）' : this.saveToEagle
-                ? _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_Eagle登録受付完了')
-                : _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_下载完毕');
-            this.setDownStateText(completeText, _Colors__WEBPACK_IMPORTED_MODULE_5__.Colors.textSuccess);
-            _Log__WEBPACK_IMPORTED_MODULE_3__.log.success(completeLog, 2);
-            _Toast__WEBPACK_IMPORTED_MODULE_14__.toast.success(completeText, {
+        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.list.downloadComplete, () => {
+            const completeText = _setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.saveToSpool ? 'ミニPCへの保存受付完了（Eagle登録は状態一覧で確認）' : this.saveToEagle
+                ? _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_Eagle登録受付完了')
+                : _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_下载完毕2');
+            const completeLog = _setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.saveToSpool ? 'ミニPCへの保存受付完了（Eagle登録は状態一覧で確認）' : this.saveToEagle
+                ? _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_Eagle登録受付完了')
+                : _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_下载完毕');
+            this.setDownStateText(completeText, _Colors__WEBPACK_IMPORTED_MODULE_6__.Colors.textSuccess);
+            _Log__WEBPACK_IMPORTED_MODULE_4__.log.success(completeLog, 2);
+            _Toast__WEBPACK_IMPORTED_MODULE_15__.toast.success(completeText, {
                 position: 'topCenter',
             });
         });
@@ -6055,28 +6099,32 @@ class DownloadControl {
             if (!data.recordKey) {
                 throw new Error('Eagle history key is missing');
             }
-            await _DownloadRecord__WEBPACK_IMPORTED_MODULE_13__.downloadRecord.recordEagleSuccess(data.recordKey);
-            _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.fire('downloadSuccess', data);
+            await _DownloadRecord__WEBPACK_IMPORTED_MODULE_14__.downloadRecord.recordEagleSuccess(data.recordKey);
+            if (data.taskBatch !== this.taskBatch)
+                return;
+            _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.fire('downloadSuccess', data);
             this.downloadSuccess(data);
         }
         catch (error) {
+            if (data.taskBatch !== this.taskBatch)
+                return;
             const message = error instanceof Error ? error.message : String(error);
-            _Log__WEBPACK_IMPORTED_MODULE_3__.log.error(`Unable to save Eagle history: ${message}`);
-            _MsgBox__WEBPACK_IMPORTED_MODULE_11__.msgBox.once('eagleError', `Unable to save Eagle history: ${_Tools__WEBPACK_IMPORTED_MODULE_1__.Tools.escapeHtml(message)}`, 'error');
+            _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(`Unable to save Eagle history: ${message}`);
+            _MsgBox__WEBPACK_IMPORTED_MODULE_12__.msgBox.once('eagleError', `Unable to save Eagle history: ${_Tools__WEBPACK_IMPORTED_MODULE_2__.Tools.escapeHtml(message)}`, 'error');
             this.stopDownload();
         }
     }
     setDownloaded() {
-        this.downloaded = _DownloadStates__WEBPACK_IMPORTED_MODULE_12__.downloadStates.downloadedCount();
-        const text = `${this.downloaded} / ${_Store__WEBPACK_IMPORTED_MODULE_2__.store.result.length}`;
-        _Log__WEBPACK_IMPORTED_MODULE_3__.log.log(text, 2, false);
+        this.downloaded = _DownloadStates__WEBPACK_IMPORTED_MODULE_13__.downloadStates.downloadedCount();
+        const text = `${this.downloaded} / ${_Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length}`;
+        _Log__WEBPACK_IMPORTED_MODULE_4__.log.log(text, 2, false);
         // 设置总下载进度条
-        _ProgressBar__WEBPACK_IMPORTED_MODULE_7__.progressBar.setTotalProgress(this.downloaded);
+        _ProgressBar__WEBPACK_IMPORTED_MODULE_8__.progressBar.setTotalProgress(this.downloaded);
         // 所有文件正常下载完毕（跳过下载的文件也算正常下载）
-        if (this.downloaded === _Store__WEBPACK_IMPORTED_MODULE_2__.store.result.length) {
+        if (this.downloaded === _Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length) {
             window.setTimeout(() => {
                 // 延后触发下载完成的事件。因为下载完成事件是由上游事件（跳过下载，或下载成功事件）派生的，如果这里不延迟触发，可能导致其他模块先接收到下载完成事件，后接收到上游事件。
-                _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.fire('downloadComplete');
+                _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.fire('downloadComplete');
             }, 0);
             this.reset();
         }
@@ -6106,10 +6154,10 @@ class DownloadControl {
     createDownloadArea() {
         const html = `<div class="download_area">
     <div class="centerWrap_btns">
-    <button class="startDownload" type="button" style="background:${_Colors__WEBPACK_IMPORTED_MODULE_5__.Colors.bgBlue};" data-xztext="_开始下载"></button>
-    <button class="pauseDownload" type="button" style="background:${_Colors__WEBPACK_IMPORTED_MODULE_5__.Colors.bgYellow};" data-xztext="_暂停下载"></button>
-    <button class="stopDownload" type="button" style="background:${_Colors__WEBPACK_IMPORTED_MODULE_5__.Colors.bgRed};" data-xztext="_停止下载"></button>
-    <button class="previewFileName" type="button" style="background:${_Colors__WEBPACK_IMPORTED_MODULE_5__.Colors.bgGreen};" data-xztext="_预览文件名"></button>
+    <button class="startDownload" type="button" style="background:${_Colors__WEBPACK_IMPORTED_MODULE_6__.Colors.bgBlue};" data-xztext="_开始下载"></button>
+    <button class="pauseDownload" type="button" style="background:${_Colors__WEBPACK_IMPORTED_MODULE_6__.Colors.bgYellow};" data-xztext="_暂停下载"></button>
+    <button class="stopDownload" type="button" style="background:${_Colors__WEBPACK_IMPORTED_MODULE_6__.Colors.bgRed};" data-xztext="_停止下载"></button>
+    <button class="previewFileName" type="button" style="background:${_Colors__WEBPACK_IMPORTED_MODULE_6__.Colors.bgGreen};" data-xztext="_预览文件名"></button>
     </div>
     <div class="download_status_text_wrap">
     <span data-xztext="_当前状态"></span>
@@ -6117,8 +6165,8 @@ class DownloadControl {
     <span class="skip_tip warn"></span>
     </div>
     </div>`;
-        this.wrapper = _Tools__WEBPACK_IMPORTED_MODULE_1__.Tools.useSlot('downloadArea', html);
-        _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.register(this.wrapper);
+        this.wrapper = _Tools__WEBPACK_IMPORTED_MODULE_2__.Tools.useSlot('downloadArea', html);
+        _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.register(this.wrapper);
         this.downStatusEl = this.wrapper.querySelector('.down_status');
         this.wrapper
             .querySelector('.startDownload')
@@ -6138,80 +6186,80 @@ class DownloadControl {
         this.wrapper
             .querySelector('.previewFileName')
             .addEventListener('click', () => {
-            _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.fire('previewFileName');
+            _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.fire('previewFileName');
         });
     }
     // 下载线程设置
     setDownloadThread() {
-        const setThread = _setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.downloadThread;
+        const setThread = _setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.downloadThread;
         if (setThread < 1 ||
-            setThread > _Config__WEBPACK_IMPORTED_MODULE_15__.Config.downloadThreadMax ||
+            setThread > _Config__WEBPACK_IMPORTED_MODULE_16__.Config.downloadThreadMax ||
             isNaN(setThread)) {
             // 如果数值非法，则重设为默认值
-            this.downloadThread = _Config__WEBPACK_IMPORTED_MODULE_15__.Config.downloadThreadMax;
+            this.downloadThread = _Config__WEBPACK_IMPORTED_MODULE_16__.Config.downloadThreadMax;
         }
         else {
             this.downloadThread = setThread; // 设置为用户输入的值
         }
         // 如果剩余任务数量少于下载线程数
-        if (_Store__WEBPACK_IMPORTED_MODULE_2__.store.result.length - this.downloaded < this.downloadThread) {
-            this.downloadThread = _Store__WEBPACK_IMPORTED_MODULE_2__.store.result.length - this.downloaded;
+        if (_Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length - this.downloaded < this.downloadThread) {
+            this.downloadThread = _Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length - this.downloaded;
         }
         // 重设下载进度条
-        _ProgressBar__WEBPACK_IMPORTED_MODULE_7__.progressBar.reset(this.downloadThread, this.downloaded);
+        _ProgressBar__WEBPACK_IMPORTED_MODULE_8__.progressBar.reset(this.downloadThread, this.downloaded);
     }
     // 抓取完毕之后，已经可以开始下载时，根据一些状态进行处理
     readyDownload() {
-        if (_States__WEBPACK_IMPORTED_MODULE_9__.states.busy || _Store__WEBPACK_IMPORTED_MODULE_2__.store.result.length === 0) {
+        if (_States__WEBPACK_IMPORTED_MODULE_10__.states.busy || _Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length === 0) {
             return;
         }
         this.showDownloadArea();
         this.setDownloaded();
         this.setDownloadThread();
         // 视情况自动开始下载
-        if (_setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.autoStartDownload || _States__WEBPACK_IMPORTED_MODULE_9__.states.quickCrawl) {
+        if (_setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.autoStartDownload || _States__WEBPACK_IMPORTED_MODULE_10__.states.quickCrawl) {
             this.startDownload();
         }
     }
     // 开始下载
     startDownload() {
         // 如果正在下载中，或无图片，则不予处理
-        if (_States__WEBPACK_IMPORTED_MODULE_9__.states.busy || _Store__WEBPACK_IMPORTED_MODULE_2__.store.result.length === 0) {
+        if (_States__WEBPACK_IMPORTED_MODULE_10__.states.busy || _Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length === 0) {
             return;
         }
         if (this.pause) {
             // 从上次中断的位置继续下载
             // 把“使用中”的下载状态重置为“未使用”
-            _DownloadStates__WEBPACK_IMPORTED_MODULE_12__.downloadStates.resume();
+            _DownloadStates__WEBPACK_IMPORTED_MODULE_13__.downloadStates.resume();
         }
         else {
             // 如果之前没有暂停任务，也没有进入恢复模式，则重新下载
             // 初始化下载状态列表
-            _DownloadStates__WEBPACK_IMPORTED_MODULE_12__.downloadStates.init();
+            _DownloadStates__WEBPACK_IMPORTED_MODULE_13__.downloadStates.init();
         }
         // 重置一些条件
         this.reset();
         this.setDownloaded();
         this.taskBatch = new Date().getTime(); // 修改本批下载任务的标记
-        this.saveToEagle = _setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.saveToEagle;
+        this.saveToEagle = _setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.saveToEagle;
         this.setDownloadThread();
-        _MsgBox__WEBPACK_IMPORTED_MODULE_11__.msgBox.resetOnce('eagleError');
-        _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.fire('downloadStart');
-        _MsgBox__WEBPACK_IMPORTED_MODULE_11__.msgBox.resetOnce('totalDownloadLimit');
+        _MsgBox__WEBPACK_IMPORTED_MODULE_12__.msgBox.resetOnce('eagleError');
+        _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.fire('downloadStart');
+        _MsgBox__WEBPACK_IMPORTED_MODULE_12__.msgBox.resetOnce('totalDownloadLimit');
         // 启动或继续下载，建立并发下载线程
         for (let i = 0; i < this.downloadThread; i++) {
             this.createDownload(i);
         }
-        this.setDownStateText(_Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_正在下载中'));
-        _Log__WEBPACK_IMPORTED_MODULE_3__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_正在下载中'));
-        if (_Config__WEBPACK_IMPORTED_MODULE_15__.Config.mobile) {
-            _Log__WEBPACK_IMPORTED_MODULE_3__.log.warning(_Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_移动端浏览器可能不会建立文件夹的说明'));
+        this.setDownStateText(_Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_正在下载中'));
+        _Log__WEBPACK_IMPORTED_MODULE_4__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_正在下载中'));
+        if (_Config__WEBPACK_IMPORTED_MODULE_16__.Config.mobile) {
+            _Log__WEBPACK_IMPORTED_MODULE_4__.log.warning(_Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_移动端浏览器可能不会建立文件夹的说明'));
         }
     }
     // 暂停下载
     pauseDownload() {
         clearTimeout(this.reTryTimer);
-        if (_Store__WEBPACK_IMPORTED_MODULE_2__.store.result.length === 0) {
+        if (_Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length === 0) {
             return;
         }
         // 停止的优先级高于暂停。点击停止可以取消暂停状态，但点击暂停不能取消停止状态
@@ -6220,11 +6268,11 @@ class DownloadControl {
         }
         if (this.pause === false) {
             // 如果正在下载中
-            if (_States__WEBPACK_IMPORTED_MODULE_9__.states.busy) {
+            if (_States__WEBPACK_IMPORTED_MODULE_10__.states.busy) {
                 this.pause = true; // 发出暂停信号
-                _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.fire('downloadPause');
-                this.setDownStateText(_Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_已暂停'), '#f00');
-                _Log__WEBPACK_IMPORTED_MODULE_3__.log.warning(_Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_已暂停'), 2);
+                _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.fire('downloadPause');
+                this.setDownStateText(_Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_已暂停'), '#f00');
+                _Log__WEBPACK_IMPORTED_MODULE_4__.log.warning(_Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_已暂停'), 2);
             }
             else {
                 // 不在下载中的话不允许启用暂停功能
@@ -6235,13 +6283,13 @@ class DownloadControl {
     // 停止下载
     stopDownload() {
         clearTimeout(this.reTryTimer);
-        if (_Store__WEBPACK_IMPORTED_MODULE_2__.store.result.length === 0 || this.stop) {
+        if (_Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length === 0 || this.stop) {
             return;
         }
         this.stop = true;
-        _EVT__WEBPACK_IMPORTED_MODULE_0__.EVT.fire('downloadStop');
-        this.setDownStateText(_Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_已停止'), '#f00');
-        _Log__WEBPACK_IMPORTED_MODULE_3__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_已停止'), 2);
+        _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.fire('downloadStop');
+        this.setDownStateText(_Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_已停止'), '#f00');
+        _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(_Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_已停止'), 2);
         this.pause = false;
     }
     downloadError(data, err) {
@@ -6250,7 +6298,7 @@ class DownloadControl {
         }
         const task = this.taskList[data.id];
         // 复位这个任务的状态
-        _DownloadStates__WEBPACK_IMPORTED_MODULE_12__.downloadStates.setState(task.index, -1);
+        _DownloadStates__WEBPACK_IMPORTED_MODULE_13__.downloadStates.setState(task.index, -1);
         // 建立下载任务，再次下载它
         // 如果出现了服务端错误，可能是获取原图时出现错误，改为使用缩略图进行下载
         this.createDownload(task.progressBarIndex, err === 'SERVER_FAILED');
@@ -6258,21 +6306,21 @@ class DownloadControl {
     async downloadSuccess(data) {
         const task = this.taskList[data.id];
         // 更改这个任务状态为“已完成”
-        _DownloadStates__WEBPACK_IMPORTED_MODULE_12__.downloadStates.setState(task.index, 1);
+        _DownloadStates__WEBPACK_IMPORTED_MODULE_13__.downloadStates.setState(task.index, 1);
         // 增加已下载数量
         this.setDownloaded();
         // 是否继续下载
         // 检查下载总体积限制
-        if (_setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.totalDownloadLimitSwitch) {
-            const total = await _GetTotalDownload__WEBPACK_IMPORTED_MODULE_16__.getTotalDownload.getToday();
-            if (total > _setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.totalDownloadLimitByte) {
+        if (_setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.totalDownloadLimitSwitch) {
+            const total = await _GetTotalDownload__WEBPACK_IMPORTED_MODULE_17__.getTotalDownload.getToday();
+            if (total > _setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.totalDownloadLimitByte) {
                 this.pauseDownload();
-                const msg = _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_下载已暂停原因') +
+                const msg = _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_下载已暂停原因') +
                     '<br>' +
-                    _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_每天下载的文件大小限制');
-                _Log__WEBPACK_IMPORTED_MODULE_3__.log.warning(msg, 1, false, 'totalDownloadLimit');
-                _MsgBox__WEBPACK_IMPORTED_MODULE_11__.msgBox.once('totalDownloadLimit', msg, 'warning', {
-                    title: _Lang__WEBPACK_IMPORTED_MODULE_4__.lang.transl('_已暂停'),
+                    _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_每天下载的文件大小限制');
+                _Log__WEBPACK_IMPORTED_MODULE_4__.log.warning(msg, 1, false, 'totalDownloadLimit');
+                _MsgBox__WEBPACK_IMPORTED_MODULE_12__.msgBox.once('totalDownloadLimit', msg, 'warning', {
+                    title: _Lang__WEBPACK_IMPORTED_MODULE_5__.lang.transl('_已暂停'),
                 });
             }
         }
@@ -6285,13 +6333,13 @@ class DownloadControl {
     // 当一个文件下载完成后，检查是否还有后续下载任务
     checkContinueDownload() {
         // 如果没有全部下载完毕
-        if (this.downloaded < _Store__WEBPACK_IMPORTED_MODULE_2__.store.result.length) {
+        if (this.downloaded < _Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length) {
             // 如果任务已停止
             if (this.pause || this.stop) {
                 return false;
             }
             // 如果已完成的数量 加上 线程中未完成的数量，仍然没有达到文件总数，继续添加任务
-            if (this.downloaded + this.downloadThread - 1 < _Store__WEBPACK_IMPORTED_MODULE_2__.store.result.length) {
+            if (this.downloaded + this.downloadThread - 1 < _Store__WEBPACK_IMPORTED_MODULE_3__.store.result.length) {
                 return true;
             }
             else {
@@ -6305,12 +6353,12 @@ class DownloadControl {
     // 查找需要进行下载的作品，建立下载
     // 可选第二个参数：使用缩略图 url 而不是原图 url 进行下载
     async createDownload(progressBarIndex, useThumb = false) {
-        const index = _DownloadStates__WEBPACK_IMPORTED_MODULE_12__.downloadStates.getFirstDownloadItem();
+        const index = _DownloadStates__WEBPACK_IMPORTED_MODULE_13__.downloadStates.getFirstDownloadItem();
         if (index === undefined) {
             throw new Error('There are no data to download');
         }
         else {
-            let result = _Store__WEBPACK_IMPORTED_MODULE_2__.store.result[index];
+            let result = _Store__WEBPACK_IMPORTED_MODULE_3__.store.result[index];
             const saveToEagle = this.saveToEagle;
             // 对于文本数据，此时创建其 URL
             // 空正文的 HTML 也需要生成文件，否则无法保存只有资源的投稿
@@ -6320,8 +6368,8 @@ class DownloadControl {
                 // 用户可能在抓取之后修改了文本格式设置（例如从 HTML 切换为纯文本），
                 // 如果仍按抓取时的 ext 下载，会得到不符合当前设置的 HTML 文件
                 const isHtml = !!result.htmlData &&
-                    _setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.saveText &&
-                    _setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.textFormat === 'html';
+                    ((0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_0__.getAutoProfile)()?.kinds?.includes('text') ?? _setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.saveText) &&
+                    _setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.textFormat === 'html';
                 // 有可保存的文本内容时才生成文件。
                 // HTML 模式即使正文为空（text 数组为空）也要生成文件，以便保存只有资源的投稿
                 if (isHtml || result.text.length > 0) {
@@ -6337,11 +6385,11 @@ class DownloadControl {
                             uid: result.uid,
                             createID: result.createID,
                             tags: result.tags,
-                            files: _Store__WEBPACK_IMPORTED_MODULE_2__.store.result.filter((item) => item.postId === result.postId && !('text' in item)),
+                            files: _Store__WEBPACK_IMPORTED_MODULE_3__.store.result.filter((item) => item.postId === result.postId && !('text' in item)),
                             textContent: result,
                         };
                         result.text = [
-                            await _CreateHtmlDocument__WEBPACK_IMPORTED_MODULE_17__.createHtmlDocument.create(result.htmlData, resultMeta, saveToEagle || _setting_Settings__WEBPACK_IMPORTED_MODULE_8__.settings.saveToSpool),
+                            await _CreateHtmlDocument__WEBPACK_IMPORTED_MODULE_18__.createHtmlDocument.create(result.htmlData, resultMeta, saveToEagle || _setting_Settings__WEBPACK_IMPORTED_MODULE_9__.settings.saveToSpool),
                         ];
                         result.ext = 'html';
                     }
@@ -6366,7 +6414,7 @@ class DownloadControl {
                     [result.url, result.retryUrl] = [result.retryUrl, result.url];
                 }
                 else {
-                    _Log__WEBPACK_IMPORTED_MODULE_3__.log.error(`${result.url} Unable to retry, this file has been skipped.`);
+                    _Log__WEBPACK_IMPORTED_MODULE_4__.log.error(`${result.url} Unable to retry, this file has been skipped.`);
                     const data = {
                         url: result.url,
                         id: result.fileID,
@@ -6393,7 +6441,7 @@ class DownloadControl {
                 progressBarIndex: progressBarIndex,
             };
             // 建立下载
-            new _Download__WEBPACK_IMPORTED_MODULE_6__.Download(progressBarIndex, data);
+            new _Download__WEBPACK_IMPORTED_MODULE_7__.Download(progressBarIndex, data);
         }
     }
 }
@@ -7105,11 +7153,13 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   saveFanCard: () => (/* binding */ saveFanCard)
 /* harmony export */ });
-/* harmony import */ var _API__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../API */ "./src/ts/API.ts");
-/* harmony import */ var _Lang__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ../Lang */ "./src/ts/Lang.ts");
-/* harmony import */ var _Log__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../Log */ "./src/ts/Log.ts");
-/* harmony import */ var _MsgBox__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ../MsgBox */ "./src/ts/MsgBox.ts");
-/* harmony import */ var _utils_Utils__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ../utils/Utils */ "./src/ts/utils/Utils.ts");
+/* harmony import */ var _SupportingCreators__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../SupportingCreators */ "./src/ts/SupportingCreators.ts");
+/* harmony import */ var _API__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ../API */ "./src/ts/API.ts");
+/* harmony import */ var _Lang__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../Lang */ "./src/ts/Lang.ts");
+/* harmony import */ var _Log__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ../Log */ "./src/ts/Log.ts");
+/* harmony import */ var _MsgBox__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ../MsgBox */ "./src/ts/MsgBox.ts");
+/* harmony import */ var _utils_Utils__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ../utils/Utils */ "./src/ts/utils/Utils.ts");
+
 
 
 
@@ -7123,57 +7173,61 @@ class SaveFanCard {
     errorCount = 0;
     async save(scope) {
         if (this.busy) {
-            const msg = _Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_正在保存粉丝卡请稍后再试');
-            _MsgBox__WEBPACK_IMPORTED_MODULE_3__.msgBox.error(msg);
+            const msg = _Lang__WEBPACK_IMPORTED_MODULE_2__.lang.transl('_正在保存粉丝卡请稍后再试');
+            _MsgBox__WEBPACK_IMPORTED_MODULE_4__.msgBox.error(msg);
             return;
         }
         this.busy = true;
-        this.displayName = window.confirm(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_你想在粉丝卡上显示你的用户名吗'));
+        this.displayName = window.confirm(_Lang__WEBPACK_IMPORTED_MODULE_2__.lang.transl('_你想在粉丝卡上显示你的用户名吗'));
         this.loadMaskURL();
         let createIds = [];
         if (scope === 'all') {
-            const allPlan = await _API__WEBPACK_IMPORTED_MODULE_0__.API.getAllSupportingPlan();
-            if (Array.isArray(allPlan.body) && allPlan.body.length > 0) {
-                createIds = allPlan.body.map((plan) => plan.creatorId);
+            try {
+                const allPlan = await _API__WEBPACK_IMPORTED_MODULE_1__.API.getAllSupportingPlan();
+                createIds = (0,_SupportingCreators__WEBPACK_IMPORTED_MODULE_0__.getSupportingCreators)(allPlan.body).map(item => item.creatorId);
+                if (!createIds.length) {
+                    throw new Error(_Lang__WEBPACK_IMPORTED_MODULE_2__.lang.transl('_你没有赞助任何创作者所以无法生成粉丝卡'));
+                }
             }
-            else {
-                const msg = _Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_你没有赞助任何创作者所以无法生成粉丝卡');
-                _Log__WEBPACK_IMPORTED_MODULE_2__.log.error(msg);
-                _MsgBox__WEBPACK_IMPORTED_MODULE_3__.msgBox.error(msg);
+            catch (error) {
+                this.busy = false;
+                const msg = error instanceof Error ? error.message : '支援中の一覧を取得できませんでした';
+                _Log__WEBPACK_IMPORTED_MODULE_3__.log.error(msg);
+                _MsgBox__WEBPACK_IMPORTED_MODULE_4__.msgBox.error(msg);
                 return;
             }
         }
         else {
-            const createId = _API__WEBPACK_IMPORTED_MODULE_0__.API.getCreatorId(window.location.href);
+            const createId = _API__WEBPACK_IMPORTED_MODULE_1__.API.getCreatorId(window.location.href);
             createIds.push(createId);
         }
         const total = createIds.length;
         let no = 0;
-        _Log__WEBPACK_IMPORTED_MODULE_2__.log.success(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_开始保存粉丝卡'));
-        _Log__WEBPACK_IMPORTED_MODULE_2__.log.log(`${no} / ${total}`, 1, false, 'saveFanCard');
+        _Log__WEBPACK_IMPORTED_MODULE_3__.log.success(_Lang__WEBPACK_IMPORTED_MODULE_2__.lang.transl('_开始保存粉丝卡'));
+        _Log__WEBPACK_IMPORTED_MODULE_3__.log.log(`${no} / ${total}`, 1, false, 'saveFanCard');
         for (const createId of createIds) {
             const data = await this.getFanCardData(createId);
             if (data) {
                 if (!data.backgroundURL) {
-                    _Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_没有获取到背景图片的URL');
+                    _Lang__WEBPACK_IMPORTED_MODULE_2__.lang.transl('_没有获取到背景图片的URL');
                 }
                 await this.generateSupporterCard(data.backgroundURL, data.title, data.fee, data.creatorName, data.yourName, data.sinceDate);
-                _Log__WEBPACK_IMPORTED_MODULE_2__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_已保存该创作者的粉丝卡') + ': ' + data.creatorName);
+                _Log__WEBPACK_IMPORTED_MODULE_3__.log.log(_Lang__WEBPACK_IMPORTED_MODULE_2__.lang.transl('_已保存该创作者的粉丝卡') + ': ' + data.creatorName);
             }
             no++;
-            _Log__WEBPACK_IMPORTED_MODULE_2__.log.log(`${no} / ${total}`, 1, false, 'saveFanCard');
+            _Log__WEBPACK_IMPORTED_MODULE_3__.log.log(`${no} / ${total}`, 1, false, 'saveFanCard');
             if (no < total) {
-                await _utils_Utils__WEBPACK_IMPORTED_MODULE_4__.Utils.sleep(1000);
+                await _utils_Utils__WEBPACK_IMPORTED_MODULE_5__.Utils.sleep(1000);
             }
         }
         // 如果全都出错了，则不显示保存完毕的消息
         if (this.errorCount < total) {
-            const msg = _Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_粉丝卡保存完毕');
-            _Log__WEBPACK_IMPORTED_MODULE_2__.log.success(msg);
-            _MsgBox__WEBPACK_IMPORTED_MODULE_3__.msgBox.success(msg);
+            const msg = _Lang__WEBPACK_IMPORTED_MODULE_2__.lang.transl('_粉丝卡保存完毕');
+            _Log__WEBPACK_IMPORTED_MODULE_3__.log.success(msg);
+            _MsgBox__WEBPACK_IMPORTED_MODULE_4__.msgBox.success(msg);
         }
         // 添加一行空的日志，单纯起到添加间隔的作用
-        _Log__WEBPACK_IMPORTED_MODULE_2__.log.log('');
+        _Log__WEBPACK_IMPORTED_MODULE_3__.log.log('');
         // 重置一些状态
         this.busy = false;
         this.errorCount = 0;
@@ -7181,17 +7235,17 @@ class SaveFanCard {
     async getFanCardData(createId) {
         let supportInfo = null;
         try {
-            supportInfo = await _API__WEBPACK_IMPORTED_MODULE_0__.API.getSupportingPlanForOneCreator(createId);
+            supportInfo = await _API__WEBPACK_IMPORTED_MODULE_1__.API.getSupportingPlanForOneCreator(createId);
         }
         catch (error) {
             this.errorCount++;
             // 如果你没有赞助这个创作者，会返回 404 状态码
-            let msg = _Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_你不是xx的赞助者无法生成粉丝卡', createId);
+            let msg = _Lang__WEBPACK_IMPORTED_MODULE_2__.lang.transl('_你不是xx的赞助者无法生成粉丝卡', createId);
             if (error?.status !== 404) {
-                msg = _Lang__WEBPACK_IMPORTED_MODULE_1__.lang.transl('_获取你对xx的赞助计划时出现错误', createId);
+                msg = _Lang__WEBPACK_IMPORTED_MODULE_2__.lang.transl('_获取你对xx的赞助计划时出现错误', createId);
             }
-            _Log__WEBPACK_IMPORTED_MODULE_2__.log.error(msg);
-            _MsgBox__WEBPACK_IMPORTED_MODULE_3__.msgBox.error(msg);
+            _Log__WEBPACK_IMPORTED_MODULE_3__.log.error(msg);
+            _MsgBox__WEBPACK_IMPORTED_MODULE_4__.msgBox.error(msg);
             return null;
         }
         return {
@@ -7380,7 +7434,7 @@ class SaveFanCard {
         this.drawCanvasContent(canvas, cardMask, logoLight, logoDark, background, planTitle, fee, yourName, since);
         // 保存粉丝卡
         const blobUrl = await this.canvasToBlobUrl(canvas);
-        const creator = _utils_Utils__WEBPACK_IMPORTED_MODULE_4__.Utils.replaceUnsafeStr(creatorName);
+        const creator = _utils_Utils__WEBPACK_IMPORTED_MODULE_5__.Utils.replaceUnsafeStr(creatorName);
         const fileName = `fanbox/${creator}/fancard-${creator}.png`;
         this.download(blobUrl, fileName);
     }
@@ -9706,6 +9760,1556 @@ Thanks to <a href="https://github.com/Eganchiyu" target="_blank">Eganchiyu</a> f
 
 /***/ },
 
+/***/ "./src/ts/manager/Commands.ts"
+/*!************************************!*\
+  !*** ./src/ts/manager/Commands.ts ***!
+  \************************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   View: () => (/* binding */ View),
+/* harmony export */   article: () => (/* binding */ article),
+/* harmony export */   button: () => (/* binding */ button),
+/* harmony export */   command: () => (/* binding */ command),
+/* harmony export */   element: () => (/* binding */ element),
+/* harmony export */   id: () => (/* binding */ id),
+/* harmony export */   request: () => (/* binding */ request)
+/* harmony export */ });
+async function request(msg, values) {
+    const response = await chrome.runtime.sendMessage({ msg, ...values });
+    if (!response?.result)
+        throw new Error(response?.error || 'ミニPCからの応答を確認できませんでした');
+    return response.result;
+}
+function command(verb, body = {}) {
+    return request('manager_command', { verb, body });
+}
+function id() {
+    return crypto.randomUUID().replace(/-/g, '');
+}
+function element(tag, text, className = '') {
+    const el = document.createElement(tag);
+    el.className = className;
+    el.textContent = text;
+    return el;
+}
+function button(text, run, primary = false) {
+    const el = element('button', text, primary ? 'primary' : '');
+    el.type = 'button';
+    el.onclick = run;
+    return el;
+}
+function article(url, post) {
+    const el = element('a', '記事 ' + post);
+    if (/^https:\/\/www\.fanbox\.cc\/@[A-Za-z0-9_-]+\/posts\/\d+$/.test(url))
+        el.href = url;
+    el.target = '_blank';
+    el.rel = 'noopener noreferrer';
+    return el;
+}
+class View {
+    root;
+    constructor(root) {
+        this.root = root;
+    }
+    el(name) {
+        return this.root.getElementById(name);
+    }
+    input(name) {
+        return this.el(name);
+    }
+    hide(name, hidden) {
+        this.el(name).hidden = hidden;
+    }
+    disable(name, disabled) {
+        this.el(name).disabled = disabled;
+    }
+    text(name, value) {
+        this.el(name).textContent = value;
+    }
+}
+
+
+/***/ },
+
+/***/ "./src/ts/manager/Conditions.ts"
+/*!**************************************!*\
+  !*** ./src/ts/manager/Conditions.ts ***!
+  \**************************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   Conditions: () => (/* binding */ Conditions),
+/* harmony export */   authors: () => (/* binding */ authors),
+/* harmony export */   current: () => (/* binding */ current)
+/* harmony export */ });
+/* harmony import */ var _API__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../API */ "./src/ts/API.ts");
+/* harmony import */ var _SupportingCreators__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ../SupportingCreators */ "./src/ts/SupportingCreators.ts");
+/* harmony import */ var _Commands__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./Commands */ "./src/ts/manager/Commands.ts");
+/* harmony import */ var _ViewModel__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./ViewModel */ "./src/ts/manager/ViewModel.ts");
+
+
+
+
+function current() {
+    const path = location.pathname;
+    const sub = /^([A-Za-z0-9_-]+)\.fanbox\.cc$/.exec(location.hostname)?.[1];
+    const creator = /^\/@([A-Za-z0-9_-]+)(?:\/|$)/.exec(path)?.[1] ||
+        (sub && !['www', 'api', 'downloads'].includes(sub) ? sub : '');
+    return { creator, post: /\/posts\/(\d+)\/?$/.exec(path)?.[1] };
+}
+async function authors() {
+    const { creator } = current();
+    if (creator) {
+        const { body } = await _API__WEBPACK_IMPORTED_MODULE_0__.API.request('https://api.fanbox.cc/creator.get?creatorId=' +
+            encodeURIComponent(creator), 15000);
+        if (body?.creatorId !== creator)
+            throw new Error();
+        return [
+            { creatorId: creator, name: body.user.name, supported: body.isSupported },
+        ];
+    }
+    if (location.pathname === '/creators/following') {
+        const data = await _API__WEBPACK_IMPORTED_MODULE_0__.API.request('https://api.fanbox.cc/creator.listFollowing', 15000);
+        return data.body.creators.map((item) => ({
+            creatorId: item.creatorId,
+            name: item.user.name,
+        }));
+    }
+    const data = await _API__WEBPACK_IMPORTED_MODULE_0__.API.request('https://api.fanbox.cc/plan.listSupporting', 15000);
+    return (0,_SupportingCreators__WEBPACK_IMPORTED_MODULE_1__.getSupportingCreators)(data.body).map((item) => ({
+        ...item,
+        supported: true,
+    }));
+}
+class Conditions extends _Commands__WEBPACK_IMPORTED_MODULE_2__.View {
+    config;
+    author;
+    local;
+    remote;
+    pageAuthors = [];
+    constructor(root) {
+        super(root);
+        for (const key of Object.keys(_ViewModel__WEBPACK_IMPORTED_MODULE_3__.labels)) {
+            const label = (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('label', _ViewModel__WEBPACK_IMPORTED_MODULE_3__.labels[key]);
+            const field = (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('input', '');
+            field.type = 'checkbox';
+            field.id = key;
+            label.prepend(field);
+            this.el(['music', 'ps'].includes(key) ? 'extraKinds' : 'kinds').append(label);
+        }
+    }
+    list(items, config, local, selected) {
+        const select = this.el('creator');
+        const all = new Map();
+        this.pageAuthors = items;
+        if (selected)
+            all.set(selected, { creatorId: selected, name: selected });
+        for (const author of [
+            ...items,
+            ...(config?.value?.profiles || []),
+            ...local,
+        ]) {
+            if (!all.has(author.creatorId) ||
+                all.get(author.creatorId)?.name === author.creatorId)
+                all.set(author.creatorId, author);
+        }
+        select.replaceChildren(new Option('作者を選択（履歴は全員）', ''));
+        for (const a of all.values()) {
+            select.add(new Option(a.name === a.creatorId
+                ? '@' + a.creatorId
+                : a.name + '　@' + a.creatorId, a.creatorId));
+        }
+        select.value = selected;
+    }
+    select(config, local, author) {
+        this.config = config;
+        this.remote = config?.value?.profiles.find((p) => p.creatorId === author);
+        this.local = local.find((p) => p.creatorId === author);
+        this.author =
+            this.pageAuthors.find((p) => p.creatorId === author) ||
+                this.remote ||
+                this.local ||
+                (author ? { creatorId: author, name: author } : undefined);
+        this.text('support', !author
+            ? ''
+            : this.author?.supported === true
+                ? '支援中'
+                : this.author?.supported === false
+                    ? '未支援'
+                    : '支援状況は未確認');
+        const p = this.remote || this.local;
+        const settings = config?.value?.settings || {};
+        const isPost = !!current().post && current().creator === author;
+        this.hide('single', !isPost);
+        this.root.querySelector('input[value="' + (isPost ? 'one' : 'all') + '"]').checked = true;
+        this.input('watch').checked = false;
+        this.input('free').checked = p?.free ?? settings.free !== false;
+        this.input('pay').checked = p?.pay ?? settings.pay !== false;
+        this.input('min').value = String(p?.minFee ?? '');
+        this.input('max').value = String(p?.maxFee ?? '');
+        const kinds = config?.value ? (0,_ViewModel__WEBPACK_IMPORTED_MODULE_3__.defaults)(config, author) : [];
+        for (const k of Object.keys(_ViewModel__WEBPACK_IMPORTED_MODULE_3__.labels))
+            this.input(k).checked = kinds.includes(k);
+        this.text('watchLabel', this.remote ? '新着にも今回の条件を反映する' : '新着も自動で取得する');
+        this.text('watchHelp', this.remote ? 'オフなら今の条件で継続' : 'オフなら今回のみ');
+        this.hide('stopRow', !this.remote);
+        this.text('destination', author
+            ? 'ミニPCで取得 → Eagle ／ FANBOX ／ ' + this.author.name + ' ／ 記事'
+            : '作者ページを開くか、一覧から作者を選択してください。');
+        this.text('names', '画像　' +
+            (settings.userSetName || '共通設定') +
+            '　 添付　' +
+            (settings.nameruleForNonImages || '共通設定'));
+        this.text('exclusions', (0,_ViewModel__WEBPACK_IMPORTED_MODULE_3__.exclusions)(settings) +
+            (settings.savePostCover ? ' ／ 画像に表紙を含む' : ''));
+        this.status(config);
+    }
+    status(config) {
+        const p = this.author;
+        const different = (0,_ViewModel__WEBPACK_IMPORTED_MODULE_3__.valueOfProfile)(this.local) !== (0,_ViewModel__WEBPACK_IMPORTED_MODULE_3__.valueOfProfile)(this.remote);
+        const state = !config || config.revision !== this.config?.revision
+            ? '状態不明・更新してください'
+            : different
+                ? 'メインで変更あり'
+                : config.appliedRevision !== config.revision
+                    ? '送信済み・適用待ち'
+                    : '適用済み';
+        this.text('applied', p
+            ? '新着 ' +
+                (config ? (this.remote ? '有効' : '無効') : '不明') +
+                ' ／ ' +
+                state
+            : '');
+    }
+    get scope() {
+        return this.root.querySelector('input[name=scope]:checked').value;
+    }
+    read(stop = false) {
+        if (!this.author)
+            throw new Error('作者を選択してください');
+        if (!this.config?.value)
+            throw new Error('ミニPCの設定を取得してから操作できます');
+        const min = this.input('min');
+        const max = this.input('max');
+        const { creatorId, name } = this.author;
+        const profile = stop
+            ? this.remote
+            : {
+                creatorId,
+                name,
+                free: this.input('free').checked,
+                pay: this.input('pay').checked,
+                minFee: min.value === '' ? null : min.valueAsNumber,
+                maxFee: max.value === '' ? null : max.valueAsNumber,
+            };
+        const kinds = stop
+            ? (0,_ViewModel__WEBPACK_IMPORTED_MODULE_3__.defaults)(this.config, creatorId)
+            : Object.keys(_ViewModel__WEBPACK_IMPORTED_MODULE_3__.labels).filter((k) => this.input(k).checked);
+        const scope = stop ? 'none' : this.scope;
+        const watch = stop
+            ? 'disable'
+            : this.input('watch').checked
+                ? 'enable'
+                : 'keep';
+        if (scope === 'none' && watch === 'keep')
+            throw new Error('過去分を選ぶか、新着の自動取得を有効にしてください');
+        if (!profile || (!profile.free && !profile.pay) || !kinds.length)
+            throw new Error('投稿の条件と形式を各1つ以上選んでください');
+        if (!stop &&
+            (!min.validity.valid ||
+                !max.validity.valid ||
+                (profile.minFee !== null &&
+                    profile.maxFee !== null &&
+                    profile.minFee > profile.maxFee)))
+            throw new Error('有料記事の金額の範囲を確認してください');
+        const period = scope === 'range'
+            ? (0,_ViewModel__WEBPACK_IMPORTED_MODULE_3__.range)(this.input('first').value, this.input('last').value)
+            : { from: null, until: null };
+        const postId = scope === 'one' ? current().post || null : null;
+        if (scope === 'one' && (!postId || creatorId !== current().creator))
+            throw new Error('記事ページを開き直してください');
+        return {
+            id: (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.id)(),
+            revision: this.config.revision,
+            profile,
+            kinds,
+            scope,
+            watch,
+            postId,
+            ...period,
+        };
+    }
+    hint(enabled) {
+        this.hide('range', this.scope !== 'range');
+        this.disable('stop', !enabled);
+        this.disable('preview', true);
+        try {
+            const spec = this.read();
+            const extra = spec.kinds
+                .filter((k) => ['music', 'ps'].includes(k))
+                .map((k) => _ViewModel__WEBPACK_IMPORTED_MODULE_3__.labels[k])
+                .join('・');
+            const text = spec.scope === 'none'
+                ? '新着の設定だけを確認します。'
+                : spec.scope === 'range' && spec.watch === 'enable'
+                    ? '期間外の過去分は取得しません。新着には終了日を設けません。'
+                    : '確認だけでは取得や設定変更は始まりません。';
+            this.text('hint', text + (extra ? ' ' + extra + 'も選択中。' : ''));
+            this.text('preview', spec.scope === 'one' ? 'この記事をEagleへ・対象を確認' : '対象を確認');
+            this.disable('preview', !enabled);
+        }
+        catch (error) {
+            this.text('hint', error.message);
+        }
+    }
+}
+
+
+/***/ },
+
+/***/ "./src/ts/manager/ManagerPanel.ts"
+/*!****************************************!*\
+  !*** ./src/ts/manager/ManagerPanel.ts ***!
+  \****************************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony import */ var _Manager_html__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./Manager.html */ "./src/ts/manager/Manager.html");
+/* harmony import */ var _EVT__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ../EVT */ "./src/ts/EVT.ts");
+/* harmony import */ var _Commands__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./Commands */ "./src/ts/manager/Commands.ts");
+/* harmony import */ var _Conditions__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./Conditions */ "./src/ts/manager/Conditions.ts");
+/* harmony import */ var _Results__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ./Results */ "./src/ts/manager/Results.ts");
+/* harmony import */ var _ViewModel__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ./ViewModel */ "./src/ts/manager/ViewModel.ts");
+
+
+
+
+
+
+class ManagerPanel extends _Commands__WEBPACK_IMPORTED_MODULE_2__.View {
+    legacy;
+    version;
+    config;
+    local = [];
+    conditions;
+    results;
+    tab = 'edit';
+    visible = false;
+    working = false;
+    timer;
+    author = '';
+    selected = '';
+    pending;
+    epoch = 0;
+    offset = 0;
+    issueOffset = 0;
+    lastPage = '';
+    fingerprint = '';
+    applied = '';
+    constructor(root, legacy, version) {
+        super(root);
+        this.legacy = legacy;
+        this.version = version;
+        root.innerHTML = _Manager_html__WEBPACK_IMPORTED_MODULE_0__;
+        this.conditions = new _Conditions__WEBPACK_IMPORTED_MODULE_3__.Conditions(root);
+        this.results = new _Results__WEBPACK_IMPORTED_MODULE_4__.Results(root, (job, action, key) => this.perform(() => this.action(job, action, key)));
+        for (const name of ['edit', 'history', 'advanced'])
+            this.el(name).onclick = () => this.switch(name);
+        this.el('refresh').onclick = () => this.reload();
+        this.el('creator').onchange = () => {
+            this.author = this.el('creator').value;
+            this.reset();
+            this.conditions.select(this.config, this.local, this.author);
+            void this.poll();
+        };
+        this.el('conditions').oninput = () => {
+            this.reset();
+            this.conditions.hint(this.enabled());
+            this.timer = window.setTimeout(() => void this.poll(), 12000);
+        };
+        this.el('conditions').onsubmit = (event) => {
+            event.preventDefault();
+            this.perform(() => this.preview(false));
+        };
+        this.el('stop').onclick = () => this.perform(() => this.preview(true));
+        this.el('jobs').onchange = () => {
+            this.selected = this.el('jobs').value;
+            this.fingerprint = '';
+            void this.poll();
+        };
+        for (const [name, direction] of [
+            ['previous', -1],
+            ['next', 1],
+            ['prevIssue', -1],
+            ['nextIssue', 1],
+        ]) {
+            this.el(name).onclick = () => {
+                if (name.endsWith('Issue'))
+                    this.issueOffset = Math.max(0, this.issueOffset + direction * 50);
+                else {
+                    this.offset = Math.max(0, this.offset + direction * 10);
+                    this.selected = '';
+                }
+                void this.poll();
+            };
+        }
+        this.el('outstanding').ontoggle = () => {
+            if (this.visible)
+                void this.poll();
+        };
+        this.switch('edit');
+        const open = () => {
+            if (this.visible && this.lastPage === location.href)
+                return;
+            this.visible = true;
+            if (this.lastPage !== location.href) {
+                this.lastPage = location.href;
+                this.author = (0,_Conditions__WEBPACK_IMPORTED_MODULE_3__.current)().creator;
+                this.visible = false;
+                this.switch('edit');
+                this.visible = true;
+                this.reload();
+            }
+            else if (!this.config)
+                this.reload();
+            else
+                void this.poll();
+        };
+        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.list.centerPanelOpened, open);
+        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.list.pageSwitch, () => {
+            if (this.visible)
+                open();
+        });
+        window.addEventListener(_EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.list.centerPanelClosed, () => {
+            this.visible = false;
+            this.epoch++;
+            clearTimeout(this.timer);
+        });
+        for (const evt of [_EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.list.crawlStart, _EVT__WEBPACK_IMPORTED_MODULE_1__.EVT.list.resume]) {
+            window.addEventListener(evt, () => this.switch('advanced'));
+        }
+        if (document.querySelector('.centerWrap')?.style.display ===
+            'block')
+            open();
+    }
+    switch(name) {
+        this.tab = name;
+        for (const tab of ['edit', 'history', 'advanced'])
+            this.el(tab).setAttribute('aria-pressed', String(tab === name));
+        this.hide('editor', name !== 'edit');
+        this.hide('target', name === 'advanced');
+        this.hide('recents', name !== 'history');
+        this.hide('outstanding', name !== 'history');
+        this.hide('legacy', name !== 'advanced');
+        for (const el of this.legacy)
+            el.style.display = name === 'advanced' ? '' : 'none';
+        this.reset();
+        if (this.visible && name !== 'advanced') {
+            if (!this.config)
+                this.reload();
+            else
+                void this.poll();
+        }
+    }
+    reset() {
+        clearTimeout(this.timer);
+        this.epoch++;
+        this.fingerprint = this.selected = '';
+        this.pending = undefined;
+        this.offset = this.issueOffset = 0;
+        this.results.show(undefined);
+        this.el('issueList').replaceChildren();
+        this.message('');
+    }
+    enabled() {
+        return !!(this.config?.protocol === 1 &&
+            this.config.value &&
+            this.config.revision === this.applied &&
+            Date.now() - this.config.heartbeat <= 180000 &&
+            !this.working);
+    }
+    connection() {
+        const config = this.config;
+        const alive = config && config.protocol === 1 && Date.now() - config.heartbeat <= 180000;
+        this.el('connection').className =
+            alive && !config?.paused ? 'note good' : 'note warn';
+        this.text('connection', 'v' +
+            this.version +
+            ' ｜ ミニPC ' +
+            (!config
+                ? '未接続'
+                : config.paused
+                    ? '容量不足'
+                    : alive
+                        ? config.waitUntil > Date.now()
+                            ? 'アクセス制限中'
+                            : '接続中 ' + (0,_ViewModel__WEBPACK_IMPORTED_MODULE_5__.stamp)(config.heartbeat).split(' ').pop()
+                        : '専用ブラウザ未応答'));
+        this.el('connection').title =
+            '専用ブラウザ ' +
+                (config?.version || '版不明') +
+                ' ／ 最終応答 ' +
+                (0,_ViewModel__WEBPACK_IMPORTED_MODULE_5__.stamp)(config?.heartbeat || 0);
+        this.conditions.status(config);
+        this.conditions.hint(this.enabled());
+    }
+    message(text, good = false) {
+        this.text('message', text);
+        this.el('message').className = good ? 'good' : 'warn';
+    }
+    reload() {
+        this.reset();
+        this.applied = '';
+        this.lastPage = location.href;
+        this.config = undefined;
+        this.connection();
+        const epoch = this.epoch;
+        const items = (0,_Conditions__WEBPACK_IMPORTED_MODULE_3__.authors)().catch(() => {
+            if (epoch === this.epoch)
+                this.message('FANBOXから作者情報が届きません。支援状態は未確認です。');
+            return [];
+        });
+        void Promise.all([
+            items,
+            chrome.storage.local.get('autoCreatorProfiles'),
+            (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.command)('dashboard', {
+                creator: this.author || undefined,
+            }).catch(() => undefined),
+        ])
+            .then(([list, stored, data]) => {
+            if (epoch !== this.epoch)
+                return;
+            this.local = (stored.autoCreatorProfiles || []);
+            this.config = data;
+            this.applied = data?.revision || '';
+            this.conditions.list(list, data, this.local, this.author);
+            this.conditions.select(data, this.local, this.author);
+            this.connection();
+            if (!data)
+                this.message('ミニPCに接続できません。未送信です。接続を確認して更新してください。');
+            else if (data.protocol !== 1)
+                this.message('ミニPCの保存サービスを更新してください。');
+            else if (this.tab === 'edit' && this.author) {
+                const job = data.jobs.find((j) => !['cancelled', 'finished'].includes(j.phase));
+                if (job)
+                    this.message('進行中または確認待ちの依頼があります。「履歴と復旧」から続けられます。', true);
+            }
+            void this.poll();
+        })
+            .catch(() => this.message('拡張を再読み込みした場合は、このページを開き直してください。'));
+    }
+    async poll() {
+        clearTimeout(this.timer);
+        if (!this.visible || this.working || this.tab === 'advanced')
+            return;
+        const epoch = ++this.epoch;
+        let delay = 15000;
+        try {
+            const data = await (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.command)('dashboard', {
+                creator: this.author || undefined,
+                offset: this.offset,
+            });
+            if (epoch !== this.epoch)
+                return;
+            if (!this.config && !this.applied && data.protocol === 1 && data.revision)
+                return this.reload();
+            this.config = data;
+            this.connection();
+            if (this.applied !== data.revision)
+                this.message('作者設定が更新されました。「更新」で最新の条件を読み込んでください。');
+            if (this.tab === 'history') {
+                const select = this.el('jobs');
+                const options = data.jobs.map((j) => new Option(j.spec.profile.name +
+                    ' ／ ' +
+                    (j.pause ? '一時停止中' : _ViewModel__WEBPACK_IMPORTED_MODULE_5__.stages[j.phase]) +
+                    ' ／ ' +
+                    (0,_ViewModel__WEBPACK_IMPORTED_MODULE_5__.stamp)(j.updated), j.id));
+                if (!options.length)
+                    options.push(new Option('依頼はありません', ''));
+                if (Array.from(select.options)
+                    .map((x) => x.text + x.value)
+                    .join() !== options.map((x) => x.text + x.value).join())
+                    select.replaceChildren(...options);
+                if (!data.jobs.some((j) => j.id === this.selected))
+                    this.selected = data.jobs[0]?.id || '';
+                select.value = this.selected;
+                this.disable('previous', !this.offset);
+                this.disable('next', !data.more);
+                if (this.el('outstanding').open) {
+                    const issues = await (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.command)('issues', {
+                        creator: this.author || undefined,
+                        offset: this.issueOffset,
+                    });
+                    if (epoch !== this.epoch)
+                        return;
+                    this.results.issues(issues, this.issueOffset);
+                }
+            }
+            if (this.selected) {
+                const job = await (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.command)('dashboard', {
+                    id: this.selected,
+                    creator: this.author || undefined,
+                });
+                if (epoch !== this.epoch)
+                    return;
+                const blocked = !this.enabled() ||
+                    (!job.confirmed && data.revision !== job.spec.revision);
+                const key = JSON.stringify([job, blocked]);
+                if (this.fingerprint !== key) {
+                    this.results.show(job, blocked);
+                    this.fingerprint = key;
+                }
+                if (!['ready', 'finished', 'cancelled'].includes(job.phase) ||
+                    job.files.pending ||
+                    job.files.checking ||
+                    job.files.submitting)
+                    delay = 3000;
+                if (!job.confirmed &&
+                    job.phase === 'ready' &&
+                    job.spec.revision !== data.revision)
+                    this.message('この確認後に設定が変わっています。更新してから、もう一度対象を確認してください。');
+            }
+            else
+                this.results.show(undefined);
+        }
+        catch (error) {
+            if (epoch !== this.epoch)
+                return;
+            this.config = undefined;
+            this.connection();
+            this.message(error.message);
+        }
+        finally {
+            if (epoch === this.epoch && this.visible)
+                this.timer = window.setTimeout(() => void this.poll(), delay);
+        }
+    }
+    perform(run) {
+        if (this.working)
+            return;
+        this.working = true;
+        const epoch = ++this.epoch;
+        this.disable('creator', true);
+        this.el('conditions').inert = true;
+        this.el('result').inert = true;
+        this.message('ミニPCに確認しています…', true);
+        void run()
+            .catch((error) => {
+            if (this.epoch === epoch)
+                this.message(error.message +
+                    ' 「履歴と復旧」で受付状況を確認できます。');
+        })
+            .finally(() => {
+            this.working = false;
+            this.disable('creator', false);
+            this.el('conditions').inert = false;
+            this.el('result').inert = false;
+            this.fingerprint = '';
+            void this.poll();
+        });
+    }
+    async preview(stop) {
+        const spec = this.conditions.read(stop);
+        if (!this.config ||
+            this.applied !== this.config.revision ||
+            Date.now() - this.config.heartbeat > 180000)
+            throw new Error('接続・設定を更新してください。未送信です。');
+        if (this.pending &&
+            JSON.stringify({ ...this.pending, id: spec.id }) === JSON.stringify(spec))
+            spec.id = this.pending.id;
+        this.pending = spec;
+        const result = await (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.command)('preview', spec);
+        if (this.author !== spec.profile.creatorId || this.pending !== spec)
+            return;
+        this.selected = result.id;
+        this.message('確認依頼を受け付けました。実行するまで保存も設定変更も行いません。', true);
+        this.el('result').hidden = false;
+        this.el('result').scrollIntoView({ block: 'nearest' });
+    }
+    async action(job, action, receipt) {
+        if (action === 'resubmit') {
+            if (!window.confirm('元記事とEagleの登録先を見て、この1件が未登録であることを確認しましたか？ 再送後に元の登録が届くと重複する場合があります。'))
+                return this.message('');
+            await (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.request)('spool_resubmit', {
+                receiptId: receipt,
+                confirmNotRegistered: true,
+            });
+            return this.message('この1件の再送を受け付けました。', true);
+        }
+        if (action === 'check') {
+            const result = await (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.command)('check', { receipt });
+            return this.message(result.state === 'done'
+                ? '原本の一致を確認しました。'
+                : '再照合を受け付けました。再送せず、結果を詳細に表示します。', true);
+        }
+        if (!job || job.id !== this.selected)
+            return this.message('依頼を選び直してください。');
+        if (action === 'verify' &&
+            !window.confirm('この原本1件だけを再取得して照合します。通信量が発生し、未登録の場合はEagleに登録されます。続けますか？'))
+            return this.message('');
+        if (action === 'cancel' &&
+            !window.confirm('この依頼の残りを取り消します。保存済みの原本や新着設定は維持します。'))
+            return this.message('');
+        if (job.confirmed &&
+            ['recheck', 'retry'].includes(action) &&
+            !window.confirm('該当分を再確認し、取得できる未保存ファイルを取り込みます。続けますか？'))
+            return this.message('');
+        const only = this.results.selection();
+        const response = await (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.command)('action', {
+            id: job.id,
+            action,
+            receipt,
+            ...(action === 'confirm' && only.length ? { only } : {}),
+        });
+        if (this.selected !== job.id)
+            return;
+        this.pending = undefined;
+        if (action === 'confirm' && job.spec.watch !== 'keep') {
+            this.switch('history');
+            this.author = job.creator;
+            this.reload();
+            if (response.localPending)
+                this.message('ミニPCは受付済みです。メインPCの作者設定は未同期です。');
+        }
+        else
+            this.message(action === 'confirm'
+                ? '依頼を受け付けました。メインPCを閉じてもミニPCで処理します。'
+                : '操作を受け付けました。', true);
+    }
+}
+void (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.command)('role')
+    .then(({ manager, version }) => {
+    const content = document.querySelector('.centerWrap_con');
+    if (!manager || !content)
+        return;
+    const legacy = Array.from(content.children);
+    const host = document.createElement('div');
+    content.prepend(host);
+    new ManagerPanel(host.attachShadow({ mode: 'closed' }), legacy, version);
+})
+    .catch(() => { });
+
+
+/***/ },
+
+/***/ "./src/ts/manager/Pages.ts"
+/*!*********************************!*\
+  !*** ./src/ts/manager/Pages.ts ***!
+  \*********************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   pageList: () => (/* binding */ pageList),
+/* harmony export */   pagePosts: () => (/* binding */ pagePosts),
+/* harmony export */   waitInterval: () => (/* binding */ waitInterval)
+/* harmony export */ });
+/* harmony import */ var _API__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../API */ "./src/ts/API.ts");
+/* harmony import */ var _Protocol__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./Protocol */ "./src/ts/manager/Protocol.ts");
+
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Only renew during a configured wait, never during an unresponsive request.
+async function waitInterval(ms, progress) {
+    while (progress && ms > 15000) {
+        await delay(15000);
+        await progress();
+        ms -= 15000;
+    }
+    await delay(ms);
+}
+// Follow every native FANBOX page instead of assuming exactly 30 pages fit in 300.
+// Request a small overlap. If the service caps a page short, never advance silently.
+async function pageList(creator) {
+    const data = await _API__WEBPACK_IMPORTED_MODULE_0__.API.request('https://api.fanbox.cc/post.paginateCreator?creatorId=' +
+        encodeURIComponent(creator), 20000);
+    const urls = data?.body?.pageUrls;
+    if (!Array.isArray(urls) || new Set(urls).size !== urls.length)
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_1__.Problem('page');
+    return urls.map((value) => {
+        const url = new URL(value);
+        if (url.origin !== 'https://api.fanbox.cc' ||
+            url.username ||
+            url.password ||
+            url.pathname !== '/post.listCreator' ||
+            url.searchParams.get('creatorId') !== creator)
+            throw new _Protocol__WEBPACK_IMPORTED_MODULE_1__.Problem('page');
+        return url;
+    });
+}
+async function pagePosts(pages, page, delayMs, progress) {
+    const url = new URL(pages[page].href);
+    const native = Number(url.searchParams.get('limit') || 10);
+    if (!Number.isSafeInteger(native) || native < 1 || native > 300)
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_1__.Problem('page');
+    url.searchParams.set('limit', String(Math.min(300, native + 1)));
+    await waitInterval(delayMs, progress);
+    const data = await _API__WEBPACK_IMPORTED_MODULE_0__.API.request(url.href, 20000);
+    const posts = data?.body?.posts;
+    if (!Array.isArray(posts) ||
+        posts.length > 300 ||
+        (page + 1 < pages.length && posts.length < native) ||
+        posts.some((p) => !/^\d{1,30}$/.test(p.id) ||
+            !Number.isFinite(Date.parse(p.publishedDatetime)) ||
+            !Number.isFinite(p.feeRequired) ||
+            (p.creatorId && p.creatorId !== url.searchParams.get('creatorId'))))
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_1__.Problem('page');
+    const boundary = pages[page + 1]?.searchParams.get('maxId');
+    if (boundary &&
+        posts.length > native &&
+        !posts.some((p) => String(p.id) === boundary))
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_1__.Problem('page');
+    return posts;
+}
+
+
+/***/ },
+
+/***/ "./src/ts/manager/Protocol.ts"
+/*!************************************!*\
+  !*** ./src/ts/manager/Protocol.ts ***!
+  \************************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   Problem: () => (/* binding */ Problem),
+/* harmony export */   classify: () => (/* binding */ classify),
+/* harmony export */   postURL: () => (/* binding */ postURL),
+/* harmony export */   withinRange: () => (/* binding */ withinRange)
+/* harmony export */ });
+class Problem extends Error {
+    issue;
+    constructor(issue) {
+        super(issue);
+        this.issue = issue;
+    }
+}
+function classify(error) {
+    if (error instanceof Problem)
+        return error.issue;
+    const e = error;
+    if (e?.status === 429)
+        return 'rate';
+    if (e?.status === 401 || e?.status === 403)
+        return 'auth';
+    if (e?.status === 404 || e?.status === 410)
+        return 'missing';
+    if (e?.name === 'TimeoutError' || e?.error?.name === 'TimeoutError')
+        return 'timeout';
+    return 'network';
+}
+function postURL(creator, post) {
+    return ('https://www.fanbox.cc/@' +
+        encodeURIComponent(creator) +
+        '/posts/' +
+        encodeURIComponent(post));
+}
+function withinRange(spec, time) {
+    return spec.scope !== 'range' || (time >= spec.from && time < spec.until);
+}
+
+
+/***/ },
+
+/***/ "./src/ts/manager/Reader.ts"
+/*!**********************************!*\
+  !*** ./src/ts/manager/Reader.ts ***!
+  \**********************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   parseArticle: () => (/* binding */ parseArticle),
+/* harmony export */   readComments: () => (/* binding */ readComments)
+/* harmony export */ });
+/* harmony import */ var _API__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ../API */ "./src/ts/API.ts");
+/* harmony import */ var _SaveData__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ../SaveData */ "./src/ts/SaveData.ts");
+/* harmony import */ var _FileName__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ../FileName */ "./src/ts/FileName.ts");
+/* harmony import */ var _Filter__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ../Filter */ "./src/ts/Filter.ts");
+/* harmony import */ var _States__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ../States */ "./src/ts/States.ts");
+/* harmony import */ var _setting_Settings__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ../setting/Settings */ "./src/ts/setting/Settings.ts");
+/* harmony import */ var _auto_AutoTypes__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ../auto/AutoTypes */ "./src/ts/auto/AutoTypes.ts");
+/* harmony import */ var _download_CreateHtmlDocument__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ../download/CreateHtmlDocument */ "./src/ts/download/CreateHtmlDocument.ts");
+/* harmony import */ var _spool_SpoolIdentity__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ../spool/SpoolIdentity */ "./src/ts/spool/SpoolIdentity.ts");
+/* harmony import */ var _Protocol__WEBPACK_IMPORTED_MODULE_9__ = __webpack_require__(/*! ./Protocol */ "./src/ts/manager/Protocol.ts");
+/* harmony import */ var _Pages__WEBPACK_IMPORTED_MODULE_10__ = __webpack_require__(/*! ./Pages */ "./src/ts/manager/Pages.ts");
+
+
+
+
+
+
+
+
+
+
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let cache;
+async function list(step, interval, progress) {
+    const key = step.request.id + ':' + step.before;
+    if (cache?.key !== key || !step.page) {
+        const pages = await (0,_Pages__WEBPACK_IMPORTED_MODULE_10__.pageList)(step.request.profile.creatorId);
+        // Only a numeric public post ID is retained on the mini PC, never the URLs.
+        const anchor = pages[0]?.searchParams.get('maxId') || '0';
+        if (!/^\d{1,30}$/.test(anchor))
+            throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('page');
+        cache = { key, pages, anchor };
+    }
+    const { pages, anchor } = cache;
+    const restart = !!step.page && (step.anchor !== anchor || step.page >= pages.length);
+    const page = restart ? 0 : step.page;
+    if (!pages.length)
+        return { posts: [], end: true, anchor, restart };
+    const entries = await (0,_Pages__WEBPACK_IMPORTED_MODULE_10__.pagePosts)(pages, page, interval, progress);
+    const posts = entries
+        .filter((post) => {
+        const published = Date.parse(post.publishedDatetime);
+        return (published <= step.before &&
+            (step.after === null || published > step.after));
+    })
+        .map((p) => String(p.id));
+    const end = page + 1 === pages.length ||
+        (step.after !== null &&
+            entries.length > 0 &&
+            entries.every((p) => Date.parse(p.publishedDatetime) <= step.after));
+    return { posts, end, anchor, restart };
+}
+function dataURL(blob) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('invalid'));
+        reader.readAsDataURL(blob);
+    });
+}
+// post.info no longer includes all comments. Use the same page cap as ordinary saving.
+async function readComments(post, interval, progress) {
+    const result = new Map();
+    let offset = 0;
+    for (let page = 0; page < 20; page++) {
+        await (0,_Pages__WEBPACK_IMPORTED_MODULE_10__.waitInterval)(interval, progress);
+        await progress();
+        const data = await _API__WEBPACK_IMPORTED_MODULE_0__.API.getPostComments(post.id, offset, 50, 20000);
+        const list = data?.body?.commentList;
+        if (!Array.isArray(list?.items))
+            throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('invalid');
+        const before = result.size;
+        for (const comment of list.items)
+            if (comment?.id)
+                result.set(comment.id, comment);
+        if (!list.nextUrl && list.items.length < 50)
+            break;
+        if (result.size === before)
+            throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('page');
+        offset += list.items.length;
+    }
+    post.commentList = { items: [...result.values()], nextUrl: null };
+}
+async function parseArticle(step, data, progress = async () => { }) {
+    const spec = step.request;
+    const profile = { ...spec.profile, since: 0, kinds: spec.kinds };
+    if (!data ||
+        String(data.id) !== step.postId ||
+        data.creatorId !== profile.creatorId)
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('changed');
+    const published = Date.parse(data.publishedDatetime);
+    if (!Number.isFinite(published) || !Number.isFinite(data.feeRequired))
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('invalid');
+    const skipped = (state) => {
+        if (step.op === 'collect')
+            throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem(state === 'restricted' ? 'restricted' : 'changed');
+        return { state, published, files: [] };
+    };
+    if (!(0,_Protocol__WEBPACK_IMPORTED_MODULE_9__.withinRange)(spec, published) ||
+        !(0,_auto_AutoTypes__WEBPACK_IMPORTED_MODULE_6__.matchesAutoFee)(profile, data.feeRequired))
+        return skipped('filtered');
+    if (data.isRestricted)
+        return skipped('restricted');
+    if (!data.body)
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('auth');
+    // Use the plan's snapshot even when global filters change between tabs.
+    const prefs = {
+        ..._setting_Settings__WEBPACK_IMPORTED_MODULE_5__.settings,
+        ...step.preferences,
+        saveText: spec.kinds.includes('text'),
+        imageSize: 'original',
+    };
+    const comments = prefs.saveText && prefs.saveComment && data.commentCount > 0;
+    if (comments &&
+        step.op === 'collect' &&
+        step.files.some((item) => item.file_id.startsWith('file:text-'))) {
+        await readComments(data, Math.max(1, Number(prefs.crawlInterval || 1)) * 1000, progress);
+    }
+    const result = new _SaveData__WEBPACK_IMPORTED_MODULE_1__.SaveData(profile, prefs).parsePost(data);
+    if (!result)
+        return skipped('filtered');
+    const { files, textContent, ...common } = result;
+    const parts = files.map((file) => ({ ...common, ...file }));
+    if (textContent.htmlData ||
+        textContent.text.length ||
+        (comments && step.op === 'inspect'))
+        parts.push({ ...common, ...textContent });
+    const planned = [];
+    const sources = [];
+    const ids = new Set();
+    for (const part of parts) {
+        const path = _FileName__WEBPACK_IMPORTED_MODULE_2__.fileName.getFileName(part, prefs, new Date(step.taskTime));
+        const file = (0,_spool_SpoolIdentity__WEBPACK_IMPORTED_MODULE_8__.spoolFile)(part, path, part.url);
+        if (ids.has(file.fileId))
+            continue;
+        ids.add(file.fileId);
+        const kind = 'text' in part ? 'text' : (0,_Filter__WEBPACK_IMPORTED_MODULE_3__.kindOf)(part.ext);
+        if (!spec.kinds.includes(kind))
+            throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('changed');
+        if (step.op === 'inspect') {
+            planned.push({ fileId: file.fileId, size: part.size, name: path, kind });
+        }
+        else if (step.files.some((p) => p.file_id === file.fileId)) {
+            if ('text' in part) {
+                // Comments may contain the first URL. Preserve the approved text path
+                // even if a new links- prefix would otherwise be inferred after preview.
+                const approved = step.files.find((f) => f.file_id === file.fileId);
+                if (comments && approved.name.endsWith('.' + part.ext))
+                    file.registration.fileName = approved.name;
+                const html = part.htmlData;
+                const value = html
+                    ? await _download_CreateHtmlDocument__WEBPACK_IMPORTED_MODULE_7__.createHtmlDocument.create(html, result, true, prefs, new Date(step.taskTime))
+                    : part.text.join('\r\n');
+                const blob = new Blob([value], {
+                    type: html ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8',
+                });
+                file.url = await dataURL(blob);
+                file.expectedSize = blob.size;
+            }
+            sources.push(file);
+        }
+    }
+    if (step.op === 'collect')
+        return { sources };
+    return {
+        state: planned.length ? 'planned' : 'empty',
+        files: planned,
+        published,
+    };
+}
+async function read(step) {
+    for (let i = 0; !_States__WEBPACK_IMPORTED_MODULE_4__.states.settingInitialized && i < 100; i++)
+        await wait(100);
+    if (!_States__WEBPACK_IMPORTED_MODULE_4__.states.settingInitialized || _States__WEBPACK_IMPORTED_MODULE_4__.states.busy)
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('timeout');
+    const meta = document.head
+        .querySelector('meta#metadata')
+        ?.getAttribute('content');
+    if (meta && JSON.parse(meta)?.context?.user?.userId === null)
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('auth');
+    const interval = Math.max(1, Number(_setting_Settings__WEBPACK_IMPORTED_MODULE_5__.settings.crawlInterval || 1)) * 1000;
+    const progress = async () => {
+        const response = await chrome.runtime.sendMessage({
+            msg: 'manager_read_progress',
+            lease: step.lease,
+        });
+        if (!response?.accepted)
+            throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('timeout');
+    };
+    if (step.op === 'list')
+        return list(step, interval, progress);
+    if (step.op === 'collect' &&
+        location.origin + location.pathname !==
+            (0,_Protocol__WEBPACK_IMPORTED_MODULE_9__.postURL)(step.request.profile.creatorId, step.postId))
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('changed');
+    await (0,_Pages__WEBPACK_IMPORTED_MODULE_10__.waitInterval)(interval, progress);
+    const raw = await _API__WEBPACK_IMPORTED_MODULE_0__.API.getPost(step.postId, 20000);
+    if (!raw.body)
+        throw new _Protocol__WEBPACK_IMPORTED_MODULE_9__.Problem('missing');
+    return parseArticle(step, raw.body.post || raw.body, progress);
+}
+// No links or credentials leave the extension. A listing tab can never send file bytes.
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+    if (sender.id !== chrome.runtime.id ||
+        message?.msg !== 'manager_read' ||
+        !new URL(location.href).searchParams.has('pfdImport'))
+        return false;
+    void read(message.step)
+        .then(reply)
+        .catch((error) => reply({ error: (0,_Protocol__WEBPACK_IMPORTED_MODULE_9__.classify)(error) }));
+    return true;
+});
+
+
+/***/ },
+
+/***/ "./src/ts/manager/Results.ts"
+/*!***********************************!*\
+  !*** ./src/ts/manager/Results.ts ***!
+  \***********************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   Results: () => (/* binding */ Results)
+/* harmony export */ });
+/* harmony import */ var _Protocol__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./Protocol */ "./src/ts/manager/Protocol.ts");
+/* harmony import */ var _ViewModel__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./ViewModel */ "./src/ts/manager/ViewModel.ts");
+/* harmony import */ var _Commands__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./Commands */ "./src/ts/manager/Commands.ts");
+
+
+
+class Results extends _Commands__WEBPACK_IMPORTED_MODULE_2__.View {
+    run;
+    job;
+    page = 0;
+    selected = new Set();
+    blocked = false;
+    constructor(root, run) {
+        super(root);
+        this.run = run;
+        this.el('filter').onchange = () => {
+            this.page = 0;
+            this.rows();
+        };
+        this.el('prevFile').onclick = () => {
+            this.page--;
+            this.rows();
+        };
+        this.el('nextFile').onclick = () => {
+            this.page++;
+            this.rows();
+        };
+    }
+    selection() {
+        return [...this.selected];
+    }
+    show(job, blocked = false) {
+        if (this.job?.id !== job?.id) {
+            this.page = 0;
+            this.selected.clear();
+            this.el('files').open = false;
+            this.el('filter').value = 'issues';
+        }
+        this.job = job;
+        this.blocked = blocked;
+        this.hide('result', !job);
+        if (!job)
+            return;
+        const { total, articles, registered, saved, waiting, attention } = (0,_ViewModel__WEBPACK_IMPORTED_MODULE_1__.counts)(job);
+        const { files, posts } = job;
+        const inspected = articles - (posts.inspect || 0);
+        const complete = job.phase === 'finished' &&
+            total > 0 &&
+            total === registered &&
+            !posts.failed;
+        const title = job.spec.scope === 'none' && job.confirmed
+            ? '新着設定を送信しました'
+            : job.pause
+                ? '一時停止中'
+                : complete
+                    ? '全件をEagleで確認しました'
+                    : job.phase === 'finished' && waiting
+                        ? '取得終了・Eagle登録待ち'
+                        : _ViewModel__WEBPACK_IMPORTED_MODULE_1__.stages[job.phase];
+        this.text('phase', title);
+        this.text('spec', (0,_ViewModel__WEBPACK_IMPORTED_MODULE_1__.summary)(job.spec));
+        this.text('time', '最終進捗 ' + (0,_ViewModel__WEBPACK_IMPORTED_MODULE_1__.stamp)(job.updated));
+        const info = ['restricted', 'filtered', 'empty', 'failed']
+            .filter((k) => posts[k])
+            .map((k) => _ViewModel__WEBPACK_IMPORTED_MODULE_1__.states[k] + ' ' + posts[k]);
+        this.text('articles', job.spec.scope === 'none'
+            ? 'この作者だけに反映します。'
+            : [
+                job.phase === 'listing'
+                    ? articles + ' 記事を検出'
+                    : inspected + ' / ' + articles + ' 記事を確認',
+                ...info,
+            ].join('　'));
+        const bar = this.el('bar');
+        bar.setAttribute('aria-label', job.confirmed ? 'Eagle登録の進捗' : '対象確認の進捗');
+        bar.hidden = job.spec.scope === 'none';
+        bar.max = Math.max(1, job.confirmed ? total : articles);
+        if (['listing', 'delta'].includes(job.phase))
+            bar.removeAttribute('value');
+        else
+            bar.value = job.confirmed ? registered : inspected;
+        this.el('stats').replaceChildren();
+        if (job.spec.scope !== 'none') {
+            const values = [
+                ['対象', total],
+                ['未保存', files.new || 0],
+                ['保存済み', saved],
+                ['Eagle登録済み', registered],
+                ['登録待ち', waiting],
+                ['要確認', attention],
+            ];
+            for (const [name, n] of values) {
+                const value = (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('span', name);
+                value.prepend((0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('strong', String(n), n ? '' : 'zero'));
+                this.el('stats').append(value);
+            }
+        }
+        const kinds = Object.keys(_ViewModel__WEBPACK_IMPORTED_MODULE_1__.labels);
+        this.text('types', kinds
+            .flatMap((k) => {
+            const items = job.items.filter((f) => f.kind === k && f.state !== 'excluded');
+            if (!items.length)
+                return [];
+            const progress = job.confirmed
+                ? items.filter((f) => f.state === 'done').length + '/'
+                : '';
+            return [_ViewModel__WEBPACK_IMPORTED_MODULE_1__.labels[k] + ' ' + progress + items.length];
+        })
+            .join('　'));
+        this.text('progress', [
+            job.active_post && '記事 ' + job.active_post,
+            job.progress &&
+                (job.items
+                    .find((f) => f.fileId === job.progress?.fileId && f.post === job.active_post)
+                    ?.name.split('/')
+                    .pop() || '') +
+                    ' ' +
+                    (job.progress.bytes / 1048576).toFixed(1) +
+                    ' MiB 転送済み',
+            job.retry_at > Date.now() && (0,_ViewModel__WEBPACK_IMPORTED_MODULE_1__.stamp)(job.retry_at) + ' 以降に再試行',
+        ]
+            .filter(Boolean)
+            .join(' ／ '));
+        const notices = [
+            files.lookup && 'Eagleで既存候補を検索中です。',
+            files.previous &&
+                '従来の画像受付 ' +
+                    files.previous +
+                    '件は原寸未確認です。登録済みの原本数に含めず、再取得も行いません。',
+            (0,_ViewModel__WEBPACK_IMPORTED_MODULE_1__.reason)(job.pause || job.last_error),
+            files.candidate &&
+                '既存候補 ' +
+                    files.candidate +
+                    '件は一括取得をスキップ。必要なものだけ原本を取得して照合できます。',
+            job.offline &&
+                'Eagle未接続で調べた ' + job.offline + '件は登録前に照合します。',
+            files.held &&
+                'Eagleで未確認 ' + files.held + '件。下の詳細から照合できます。',
+            files.failed &&
+                '未保存の失敗 ' + files.failed + '件。該当分のみ再試行できます。',
+            !job.confirmed &&
+                job.phase === 'ready' &&
+                !files.new &&
+                job.spec.watch === 'keep' &&
+                '新たに取得する対象がありません。',
+            job.selected && '選択したファイルだけを処理しました。',
+        ];
+        this.text('reason', notices.filter(Boolean).join(' '));
+        this.actions();
+        this.rows();
+    }
+    actions() {
+        const job = this.job;
+        const container = this.el('actions');
+        container.replaceChildren();
+        const add = (title, action, primary = false, disabled = false) => {
+            const el = (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.button)(title, () => this.run(job, action), primary);
+            el.disabled = disabled;
+            container.append(el);
+        };
+        if (job.phase === 'cancelled')
+            return;
+        if (job.phase !== 'finished')
+            add(job.confirmed ? '残りを取り消す' : '依頼を取り消す', 'cancel');
+        if (job.pause)
+            return add('再開', 'resume', true);
+        if (!['ready', 'finished'].includes(job.phase))
+            return add('一時停止', 'pause');
+        if (job.posts.restricted && !job.selected)
+            add('閲覧制限を再確認', 'recheck');
+        if (job.files.failed || (job.posts.failed && !job.selected))
+            add('失敗分だけ再試行', 'retry');
+        if (job.phase === 'ready') {
+            const n = this.selected.size;
+            const canRun = job.spec.watch !== 'keep' || !!job.files.new;
+            if (canRun)
+                add(n ? '選択した ' + n + ' 件を取り込む' : (0,_ViewModel__WEBPACK_IMPORTED_MODULE_1__.actionTitle)(job.spec), 'confirm', true, this.blocked);
+        }
+    }
+    row(item, url, job) {
+        const row = (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('div', '', 'line');
+        row.append((0,_Commands__WEBPACK_IMPORTED_MODULE_2__.article)(url, item.post));
+        const text = (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('span', item.name.split('/').pop());
+        text.title = item.name;
+        text.append((0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('small', [_ViewModel__WEBPACK_IMPORTED_MODULE_1__.states[item.state], (0,_ViewModel__WEBPACK_IMPORTED_MODULE_1__.reason)(item.reason)].filter(Boolean).join(' ／ ')));
+        row.append(text);
+        const add = (caption, action) => row.append((0,_Commands__WEBPACK_IMPORTED_MODULE_2__.button)(caption, () => this.run(job, action, item.receipt)));
+        if (item.state === 'held') {
+            add('再照合', 'check');
+            add('未登録を確認して再送…', 'resubmit');
+        }
+        if (item.state === 'candidate' &&
+            job &&
+            (job.phase === 'finished' ||
+                (job.phase === 'ready' && job.spec.watch === 'keep')))
+            add('この原本を取得して照合…', 'verify');
+        if (item.state === 'new' &&
+            job?.phase === 'ready' &&
+            job.spec.watch === 'keep') {
+            const label = (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('label', '選択');
+            const check = (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('input', '');
+            check.type = 'checkbox';
+            check.checked = this.selected.has(item.receipt);
+            check.onchange = () => {
+                if (check.checked)
+                    this.selected.add(item.receipt);
+                else
+                    this.selected.delete(item.receipt);
+                this.actions();
+            };
+            label.prepend(check);
+            row.append(label);
+        }
+        return row;
+    }
+    rows() {
+        const job = this.job;
+        if (!job)
+            return;
+        const filter = this.el('filter').value;
+        const articles = filter === 'articles';
+        const items = articles
+            ? job.articles
+            : job.items.filter((f) => filter === 'all' ||
+                filter === f.state ||
+                (filter === 'issues' &&
+                    ['candidate', 'failed', 'held', 'previous'].includes(f.state)) ||
+                (filter === 'waiting' &&
+                    ['pending', 'retry', 'checking', 'submitting'].includes(f.state)));
+        const total = Math.max(1, Math.ceil(items.length / 25));
+        this.page = Math.max(0, Math.min(this.page, total - 1));
+        this.disable('prevFile', this.page === 0);
+        this.disable('nextFile', this.page + 1 === total);
+        this.text('page', items.length + ' 件 ／ ' + (this.page + 1) + ' / ' + total);
+        const root = this.el('rows');
+        root.replaceChildren();
+        if (!items.length)
+            root.append((0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('p', '該当する項目はありません', 'note'));
+        for (const item of items.slice(this.page * 25, (this.page + 1) * 25)) {
+            const url = (0,_Protocol__WEBPACK_IMPORTED_MODULE_0__.postURL)(job.creator, item.post);
+            if ('receipt' in item)
+                root.append(this.row(item, url, job));
+            else {
+                const row = (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('div', '', 'line');
+                row.append((0,_Commands__WEBPACK_IMPORTED_MODULE_2__.article)(url, item.post), (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('span', [_ViewModel__WEBPACK_IMPORTED_MODULE_1__.states[item.state], (0,_ViewModel__WEBPACK_IMPORTED_MODULE_1__.reason)(item.reason)]
+                    .filter(Boolean)
+                    .join(' ／ ')));
+                root.append(row);
+            }
+        }
+    }
+    issues(data, offset) {
+        const list = this.el('issueList');
+        list.replaceChildren(...data.items.map((item) => this.row(item, item.website)));
+        if (!data.items.length)
+            list.append((0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('p', '登録待ち・要確認はありません', 'note'));
+        this.disable('prevIssue', !offset);
+        this.disable('nextIssue', !data.more);
+    }
+}
+
+
+/***/ },
+
+/***/ "./src/ts/manager/ViewModel.ts"
+/*!*************************************!*\
+  !*** ./src/ts/manager/ViewModel.ts ***!
+  \*************************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   actionTitle: () => (/* binding */ actionTitle),
+/* harmony export */   counts: () => (/* binding */ counts),
+/* harmony export */   defaults: () => (/* binding */ defaults),
+/* harmony export */   exclusions: () => (/* binding */ exclusions),
+/* harmony export */   labels: () => (/* binding */ labels),
+/* harmony export */   range: () => (/* binding */ range),
+/* harmony export */   reason: () => (/* binding */ reason),
+/* harmony export */   stages: () => (/* binding */ stages),
+/* harmony export */   stamp: () => (/* binding */ stamp),
+/* harmony export */   states: () => (/* binding */ states),
+/* harmony export */   summary: () => (/* binding */ summary),
+/* harmony export */   valueOfProfile: () => (/* binding */ valueOfProfile)
+/* harmony export */ });
+const labels = {
+    image: '画像',
+    zip: 'ZIP',
+    video: '動画',
+    text: '本文',
+    other: 'その他',
+    music: '音声',
+    ps: 'PSD・CLIP',
+};
+const stages = {
+    listing: '記事一覧を確認中',
+    preview: '記事の内容を確認中',
+    ready: '対象を確認済み',
+    delta: '確認中に増えた記事を検索中',
+    running: 'ミニPCに保存中',
+    finished: '取得処理終了',
+    cancelled: '取り消し済み',
+};
+const states = {
+    new: '未保存',
+    candidate: '既存候補',
+    previous: '過去の受付あり・原寸未確認',
+    lookup: 'Eagleの既存候補を検索中',
+    pending: '登録待ち',
+    retry: '接続待ち',
+    checking: 'Eagle照合中',
+    submitting: '送信中',
+    done: '登録済み',
+    held: '要確認',
+    failed: '取得失敗',
+    excluded: '選択外',
+    inspect: '未調査',
+    empty: '対象なし',
+    restricted: '閲覧制限',
+    planned: '対象あり',
+    filtered: '条件外',
+};
+const reasons = {
+    user: '一時停止中',
+    auth: '専用ブラウザでログインと閲覧権限を確認後、再開してください',
+    daily: '日次上限に到達しました。翌日以降に再開してください',
+    capacity: '空き容量を確保して再開してください',
+    rate: 'アクセス制限が解除されるまで待機中',
+    restricted: '支援プランを確認してください',
+    changed: '投稿内容や保存先が変わりました。対象を確認し直してください',
+    page: '記事一覧を再確認してください',
+    network: '通信失敗',
+    timeout: '進捗なし',
+    invalid: '投稿の形式を確認できません',
+    transfer: '転送失敗',
+    missing: '削除または非公開の可能性があります',
+    offline: 'Eagle未接続。登録前に再確認します',
+    existing: '名前・形式と元記事が一致。原本は未照合',
+    ambiguous: '同名の別ファイルの可能性があります',
+    ambiguous_registration: '登録候補が複数あります',
+    ambiguous_duplicate: '同名の候補が複数あります',
+    registration_unconfirmed: 'Eagleで登録を確認できません。形式と元記事を確認してください',
+    post_outcome_unknown: '送信結果が不明です。再送せず照合中です',
+    destination_unavailable: 'Eagleまたは共有先への接続待ち',
+    eagle_metadata_mismatch: '元記事・形式・サイズまたは登録情報の不一致',
+    eagle_library_changed: 'Eagleライブラリが異なります',
+    folder_not_confirmed: '保存先フォルダを確認できません',
+    ambiguous_folder: '同名フォルダが複数あります',
+    original_mismatch: '原本不一致',
+    file_mismatch: 'ファイルの内容が一致しません',
+};
+const reason = (key) => (key ? reasons[key] || key : '');
+const stamp = (ms) => ms
+    ? new Date(ms).toLocaleString('ja-JP', {
+        timeZone: 'Asia/Tokyo',
+        hour12: false,
+    })
+    : '未応答';
+const date = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10);
+const day = 86400000;
+function range(first, last) {
+    const from = Date.parse(first + 'T00:00:00+09:00');
+    const until = Date.parse(last + 'T00:00:00+09:00') + day;
+    if (!(from >= 0 && until > from) ||
+        date(from) !== first ||
+        date(until - 1) !== last)
+        throw new Error('期間の開始日と終了日を確認してください');
+    return { from, until };
+}
+function defaults(config, author) {
+    const value = config.value.settings;
+    const keys = {
+        text: 'saveText',
+        zip: 'compressed',
+    };
+    return (config.rules[author]?.kinds ??
+        Object.keys(labels).filter((kind) => value[keys[kind] || kind] === true));
+}
+function valueOfProfile(p) {
+    return p ? JSON.stringify([p.free, p.pay, p.minFee, p.maxFee]) : '';
+}
+function actionTitle(spec) {
+    if (spec.watch === 'disable')
+        return 'この作者の新着取得を停止する';
+    if (spec.scope === 'none')
+        return '新着の自動取得を有効にする';
+    const target = spec.scope === 'one' ? 'この記事' : '過去分';
+    return spec.watch === 'keep'
+        ? target + 'だけを取り込む'
+        : target + 'を取り込み、新着も有効にする';
+}
+function summary(spec) {
+    const target = spec.scope === 'all'
+        ? '全期間'
+        : spec.scope === 'range'
+            ? date(spec.from) + ' 〜 ' + date(spec.until - 1) + '（日本時間）'
+            : spec.scope === 'one'
+                ? '記事 ' + spec.postId
+                : '過去分なし';
+    const p = spec.profile;
+    const fees = [
+        p.free && '無料',
+        p.pay &&
+            (p.minFee === null && p.maxFee === null
+                ? '有料'
+                : '有料 ' + (p.minFee ?? 1) + '〜' + (p.maxFee ?? '') + '円'),
+    ].filter(Boolean);
+    return (p.name +
+        ' ／ ' +
+        (spec.watch === 'disable'
+            ? '新着を停止'
+            : [
+                target,
+                fees.join('・'),
+                spec.kinds.map((k) => labels[k]).join('・'),
+                spec.watch === 'enable' ? '新着も同条件' : '新着は変更なし',
+            ].join(' ／ ')));
+}
+function counts(job) {
+    const sum = (values) => Object.values(values).reduce((a, b) => a + b, 0);
+    const files = job.files;
+    const waiting = ['pending', 'retry', 'checking', 'submitting'].reduce((n, key) => n + (files[key] || 0), 0);
+    const registered = files.done || 0;
+    const attention = (files.held || 0) +
+        (files.failed || 0) +
+        (files.candidate || 0) +
+        (files.previous || 0);
+    return {
+        total: sum(files) - (files.excluded || 0),
+        articles: sum(job.posts),
+        waiting,
+        registered,
+        attention,
+        saved: registered + waiting + (files.held || 0) + (files.previous || 0),
+    };
+}
+function exclusions(values) {
+    const rules = [
+        { key: 'titleMustText', text: 'タイトルに含む' },
+        { key: 'titleCannotText', text: 'タイトルから除外' },
+        { key: 'fileNameInclude', text: 'ファイル名に含む' },
+        { key: 'fileNameExclude', text: 'ファイル名から除外' },
+    ];
+    const lines = rules.flatMap(({ key, text }) => {
+        const list = values[key];
+        return values[key + 'Switch'] && Array.isArray(list) && list.length
+            ? [text + '「' + list.join('、') + '」']
+            : [];
+    });
+    return lines.length
+        ? lines.join(' ／ ')
+        : 'タイトル・ファイル名の絞り込みなし';
+}
+
+
+/***/ },
+
 /***/ "./src/ts/setting/Form.ts"
 /*!********************************!*\
   !*** ./src/ts/setting/Form.ts ***!
@@ -10878,6 +12482,49 @@ const setSetting = self.setSetting.bind(self);
 
 /***/ },
 
+/***/ "./src/ts/spool/SpoolIdentity.ts"
+/*!***************************************!*\
+  !*** ./src/ts/spool/SpoolIdentity.ts ***!
+  \***************************************/
+(__unused_webpack_module, __webpack_exports__, __webpack_require__) {
+
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   spoolFile: () => (/* binding */ spoolFile)
+/* harmony export */ });
+// Preview, automatic acquisition and explicit imports share the same receipt key.
+function spoolFile(result, path, url) {
+    const generated = 'text' in result;
+    // A PNG attachment is still a file; keep the same identity as the proof intake.
+    const image = !generated &&
+        (result.index === 0 ||
+            new URL(result.url).pathname.includes('/images/post/'));
+    const fileId = generated
+        ? `file:text-${result.ext}`
+        : `${image ? 'image' : 'file'}:${result.index === 0 ? 'cover' : result.fileID}`;
+    return {
+        postId: result.postId,
+        fileId,
+        fileName: generated
+            ? `text.${result.ext}`
+            : image
+                ? `${result.postId}-${result.index === 0 ? 'cover' : result.fileID}.${result.ext}`
+                : `${result.name}.${result.ext}`,
+        expectedSize: result.size,
+        url,
+        registration: {
+            fileName: path,
+            website: `https://www.fanbox.cc/@${encodeURIComponent(result.createID)}/posts/${encodeURIComponent(result.postId)}`,
+            tags: result.tags ? result.tags.split(',').filter(Boolean) : [],
+            ...(image ? { imageIndex: result.index } : {}),
+            ...(image && result.quality ? { quality: result.quality } : {}),
+        },
+    };
+}
+
+
+/***/ },
+
 /***/ "./src/ts/spool/SpoolPanel.ts"
 /*!************************************!*\
   !*** ./src/ts/spool/SpoolPanel.ts ***!
@@ -10893,7 +12540,7 @@ if (parent) {
     title.textContent = 'ミニPCへの設定反映・保存／Eagle登録状況';
     const apply = document.createElement('button');
     apply.type = 'button';
-    apply.textContent = 'ミニPCへ反映';
+    apply.textContent = '全作者と共通設定を一括反映…';
     const refresh = document.createElement('button');
     refresh.type = 'button';
     refresh.textContent = '状態を確認';
@@ -10909,7 +12556,12 @@ if (parent) {
     apply.addEventListener('click', async () => {
         apply.disabled = true;
         try {
-            await request('spool_apply');
+            const status = await request('spool_status');
+            const stored = await chrome.storage.local.get('autoCreatorProfiles');
+            const count = Array.isArray(stored.autoCreatorProfiles) ? stored.autoCreatorProfiles.length : 0;
+            if (!window.confirm('メインPCの作者 ' + count + ' 人と共通設定でミニPCの新着一覧全体を置き換えます。メインにいない作者の新着取得は停止します。続けますか？'))
+                return;
+            await request('spool_apply', { expected: status.configurationRevision ?? null, confirmAll: true });
             output.textContent = '設定を補助サービスへ保存し、読み戻しを確認しました。専用ブラウザの反映状況は「状態を確認」で確認できます。';
         }
         catch (error) {
@@ -11686,6 +13338,16 @@ class Utils {
 
 module.exports = "<form class=\"settingForm\">\n  <details class=\"option\">\n    <summary>ミニPCへ1件保存（実証）</summary>\n    <p>投稿の添付ファイル1件を保存します。Eagle登録・自動取得の切り替えは行いません。</p>\n    <button type=\"button\" id=\"spoolProofOptions\">接続設定</button>\n    <button type=\"button\" id=\"spoolProofList\">この投稿の添付ファイルを読む</button>\n    <select id=\"spoolProofFile\" aria-label=\"保存実証する添付ファイル\"></select>\n    <button type=\"button\" id=\"spoolProofSave\" disabled>選択した1件を保存</button>\n    <output id=\"spoolProofStatus\" aria-live=\"polite\" style=\"display:block;white-space:pre-wrap;overflow-wrap:anywhere\"></output>\n  </details>\n  <p class=\"option\" data-no=\"62\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_保存先\"></span>\n\n    <input\n      type=\"checkbox\"\n      name=\"saveToEagle\"\n      id=\"saveToEagle\"\n      class=\"need_beautify checkbox_common\"\n    />\n    <span class=\"beautify_checkbox\"></span>\n    <label for=\"saveToEagle\" data-xztext=\"_Eagleに登録\"></label>\n  </p>\n\n  <p class=\"option\" data-no=\"2\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_文件类型\"></span>\n\n    <input\n      type=\"checkbox\"\n      name=\"image\"\n      id=\"fileType1\"\n      class=\"need_beautify checkbox_common\"\n      checked\n    />\n    <span class=\"beautify_checkbox\"></span>\n    <label\n      for=\"fileType1\"\n      class=\"has_tip\"\n      data-tip=\"__fileType.image__\"\n      data-xztext=\"_图片\"\n    ></label>\n\n    <input\n      type=\"checkbox\"\n      name=\"music\"\n      id=\"fileType2\"\n      class=\"need_beautify checkbox_common\"\n      checked\n    />\n    <span class=\"beautify_checkbox\"></span>\n    <label\n      for=\"fileType2\"\n      class=\"has_tip\"\n      data-tip=\"__fileType.music__\"\n      data-xztext=\"_音乐\"\n    ></label>\n\n    <input\n      type=\"checkbox\"\n      name=\"video\"\n      id=\"fileType3\"\n      class=\"need_beautify checkbox_common\"\n      checked\n    />\n    <span class=\"beautify_checkbox\"></span>\n    <label\n      for=\"fileType3\"\n      class=\"has_tip\"\n      data-tip=\"__fileType.video__\"\n      data-xztext=\"_视频\"\n    ></label>\n\n    <input\n      type=\"checkbox\"\n      name=\"compressed\"\n      id=\"fileType4\"\n      class=\"need_beautify checkbox_common\"\n      checked\n    />\n    <span class=\"beautify_checkbox\"></span>\n    <label\n      for=\"fileType4\"\n      class=\"has_tip\"\n      data-tip=\"__fileType.compressed__\"\n      data-xztext=\"_压缩文件\"\n    ></label>\n\n    <input\n      type=\"checkbox\"\n      name=\"ps\"\n      id=\"fileType5\"\n      class=\"need_beautify checkbox_common\"\n      checked\n    />\n    <span class=\"beautify_checkbox\"></span>\n    <label\n      for=\"fileType5\"\n      class=\"has_tip\"\n      data-tip=\"__fileType.ps__\"\n      data-xztext=\"_PS文件\"\n    ></label>\n\n    <input\n      type=\"checkbox\"\n      name=\"other\"\n      id=\"fileType6\"\n      class=\"need_beautify checkbox_common\"\n      checked\n    />\n    <span class=\"beautify_checkbox\"></span>\n    <label\n      for=\"fileType6\"\n      class=\"has_tip\"\n      data-tip=\"__fileType.other__\"\n      data-xztext=\"_其他\"\n    ></label>\n  </p>\n\n  <p class=\"option\" data-no=\"21\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_费用类型\"></span>\n\n    <input\n      type=\"checkbox\"\n      name=\"free\"\n      id=\"postType1\"\n      class=\"need_beautify checkbox_common\"\n      checked\n    />\n    <span class=\"beautify_checkbox\"></span>\n    <label for=\"postType1\" data-xztext=\"_免费投稿\"></label>\n\n    <input\n      type=\"checkbox\"\n      name=\"pay\"\n      id=\"postType2\"\n      class=\"need_beautify checkbox_common\"\n      checked\n    />\n    <span class=\"beautify_checkbox\"></span>\n    <label for=\"postType2\" data-xztext=\"_付费投稿\"></label>\n  </p>\n\n  <p class=\"option\" data-no=\"9\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_价格范围\"></span>\n    <input\n      type=\"checkbox\"\n      name=\"feeSwitch\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\"></span>\n    <span class=\"subOptionWrap\" data-show=\"feeSwitch\">\n      <input\n        type=\"radio\"\n        name=\"feeRange\"\n        id=\"feeRange0\"\n        class=\"need_beautify radio\"\n        value=\"<=\"\n        checked\n      />\n      <span class=\"beautify_radio\" tabindex=\"0\"></span>\n      <label for=\"feeRange0\">&lt;=</label>\n\n      <input\n        type=\"radio\"\n        name=\"feeRange\"\n        id=\"feeRange2\"\n        class=\"need_beautify radio\"\n        value=\"=\"\n      />\n      <span class=\"beautify_radio\" tabindex=\"0\"></span>\n      <label for=\"feeRange2\">=</label>\n\n      <input\n        type=\"radio\"\n        name=\"feeRange\"\n        id=\"feeRange1\"\n        class=\"need_beautify radio\"\n        value=\">=\"\n        checked\n      />\n      <span class=\"beautify_radio\" tabindex=\"0\"></span>\n      <label for=\"feeRange1\">&gt;=</label>\n\n      <input type=\"text\" name=\"fee\" class=\"setinput_style1 blue\" value=\"500\" />\n      ¥\n    </span>\n  </p>\n\n  <p class=\"option\" data-no=\"7\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_设置id范围提示\">\n      <span data-xztext=\"_id范围\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n    <input\n      type=\"checkbox\"\n      name=\"idRangeSwitch\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\"></span>\n    <span class=\"subOptionWrap\" data-show=\"idRangeSwitch\">\n      <input\n        type=\"radio\"\n        name=\"idRange\"\n        id=\"idRange2\"\n        class=\"need_beautify radio\"\n        value=\"<\"\n        checked\n      />\n      <span class=\"beautify_radio\"></span>\n      <label for=\"idRange2\" data-xztext=\"_小于\"></label>\n      <input\n        type=\"radio\"\n        name=\"idRange\"\n        id=\"idRange1\"\n        class=\"need_beautify radio\"\n        value=\">\"\n      />\n      <span class=\"beautify_radio\"></span>\n      <label for=\"idRange1\" data-xztext=\"_大于\"></label>\n      <input\n        type=\"text\"\n        name=\"idRangeInput\"\n        class=\"setinput_style1 w100 blue\"\n        value=\"0\"\n      />\n    </span>\n  </p>\n\n  <p class=\"option\" data-no=\"10\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_设置投稿时间提示\">\n      <span data-xztext=\"_投稿时间\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n\n    <input\n      type=\"checkbox\"\n      name=\"postDate\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\"></span>\n    <span class=\"subOptionWrap\" data-show=\"postDate\">\n      <input\n        type=\"datetime-local\"\n        name=\"postDateStart\"\n        placeholder=\"yyyy-MM-dd HH:mm\"\n        class=\"setinput_style1 postDate blue\"\n        value=\"\"\n      />\n      &nbsp;-&nbsp;\n      <input\n        type=\"datetime-local\"\n        name=\"postDateEnd\"\n        placeholder=\"yyyy-MM-dd HH:mm\"\n        class=\"setinput_style1 postDate blue\"\n        value=\"\"\n      />\n    </span>\n  </p>\n\n  <p class=\"option\" data-no=\"59\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_图片尺寸的提示\">\n      <span data-xztext=\"_图片尺寸\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n\n    <input\n      type=\"radio\"\n      name=\"imageSize\"\n      id=\"imageSize1\"\n      class=\"need_beautify radio\"\n      value=\"original\"\n      checked\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"imageSize1\" data-xztext=\"_原图\"></label>\n    <input\n      type=\"radio\"\n      name=\"imageSize\"\n      id=\"imageSize2\"\n      class=\"need_beautify radio\"\n      value=\"thumbnail\"\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"imageSize2\" data-xztext=\"_缩略图\"></label>\n    <label for=\"imageSize2\" class=\"gray1\">(1200px)</label>\n  </p>\n\n  <p class=\"option\" data-no=\"22\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_保存投稿中的封面图片\"></span>\n    <input\n      type=\"checkbox\"\n      name=\"savePostCover\"\n      class=\"need_beautify checkbox_switch\"\n      checked\n    />\n    <span class=\"beautify_switch\"></span>\n  </p>\n\n  <p class=\"option\" data-no=\"20\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_保存投稿中的文字\"></span>\n    <input\n      type=\"checkbox\"\n      name=\"saveText\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\"></span>\n    <span class=\"subOptionWrap\" data-show=\"saveText\">\n      <span class=\"mr4\" data-xztext=\"_格式\"></span>\n      <input\n        type=\"radio\"\n        name=\"textFormat\"\n        id=\"textFormat1\"\n        class=\"need_beautify radio\"\n        value=\"txt\"\n        checked\n      />\n      <span class=\"beautify_radio\" tabindex=\"0\"></span>\n      <label for=\"textFormat1\">TXT</label>\n      <input\n        type=\"radio\"\n        name=\"textFormat\"\n        id=\"textFormat2\"\n        class=\"need_beautify radio\"\n        value=\"html\"\n      />\n      <span class=\"beautify_radio\" tabindex=\"0\"></span>\n      <label for=\"textFormat2\" data-xztext=\"_HTML\"></label>\n      <button\n        type=\"button\"\n        class=\"gray textButton showMsgBtn\"\n        data-title=\"_保存投稿中的文字\"\n        data-msg=\"_保存投稿中的文字的说明\"\n        data-xztext=\"_帮助\"\n      ></button>\n    </span>\n  </p>\n\n  <p class=\"option\" data-no=\"19\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_保存投稿中的外部链接\"></span>\n    <input\n      type=\"checkbox\"\n      name=\"saveLink\"\n      class=\"need_beautify checkbox_switch\"\n      checked\n    />\n    <span class=\"beautify_switch\"></span>\n  </p>\n\n  <p class=\"option\" data-no=\"61\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_保存投稿中的评论\"></span>\n    <input\n      type=\"checkbox\"\n      name=\"saveComment\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\"></span>\n  </p>\n\n  <p class=\"option\" data-no=\"23\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_多条文字用逗号分割\">\n      <span data-xztext=\"_投稿标题必须含有文字\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n    <input\n      type=\"checkbox\"\n      name=\"titleMustTextSwitch\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\"></span>\n    <span class=\"subOptionWrap\" data-show=\"titleMustTextSwitch\">\n      <input\n        type=\"text\"\n        name=\"titleMustText\"\n        class=\"setinput_style1 blue fileNameRule\"\n        value=\"\"\n        placeholder=\"text1,text2,text3\"\n      />\n    </span>\n  </p>\n\n  <p class=\"option\" data-no=\"24\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_多条文字用逗号分割\">\n      <span data-xztext=\"_投稿标题不能含有文字\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n    <input\n      type=\"checkbox\"\n      name=\"titleCannotTextSwitch\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\"></span>\n    <span class=\"subOptionWrap\" data-show=\"titleCannotTextSwitch\">\n      <input\n        type=\"text\"\n        name=\"titleCannotText\"\n        class=\"setinput_style1 blue fileNameRule\"\n        value=\"\"\n        placeholder=\"text1,text2,text3\"\n      />\n    </span>\n  </p>\n\n  <p class=\"option\" data-no=\"54\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_文件指的是附件\">\n      <span data-xztext=\"_文件名中必须含有文字\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n    <input\n      type=\"checkbox\"\n      name=\"fileNameIncludeSwitch\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\"></span>\n    <span class=\"subOptionWrap\" data-show=\"fileNameIncludeSwitch\">\n      <span data-xztext=\"_任一\"></span>\n      <input\n        type=\"text\"\n        name=\"fileNameInclude\"\n        class=\"setinput_style1 blue fileNameRule\"\n        value=\"\"\n        placeholder=\"text1,text2,text3\"\n      />\n    </span>\n  </p>\n\n  <p class=\"option\" data-no=\"55\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_文件指的是附件\">\n      <span data-xztext=\"_文件名中不能含有文字\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n    <input\n      type=\"checkbox\"\n      name=\"fileNameExcludeSwitch\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\"></span>\n    <span class=\"subOptionWrap\" data-show=\"fileNameExcludeSwitch\">\n      <span data-xztext=\"_任一\"></span>\n      <input\n        type=\"text\"\n        name=\"fileNameExclude\"\n        class=\"setinput_style1 blue fileNameRule\"\n        value=\"\"\n        placeholder=\"text1,text2,text3\"\n      />\n    </span>\n  </p>\n\n  <slot data-name=\"crawlBtns\" class=\"centerWrap_btns crawlBtns\"></slot>\n  <slot data-name=\"downloadArea\"></slot>\n  <slot data-name=\"progressBar\"></slot>\n\n  <p class=\"option\" data-no=\"13\">\n    <span class=\"settingNameStyle1\">\n      <span data-xztext=\"_图片的命名规则\"></span>\n    </span>\n    <input\n      type=\"text\"\n      name=\"userSetName\"\n      class=\"setinput_style1 blue fileNameRule\"\n      value=\"__defaultNameRule__\"\n    />\n    &nbsp;\n    <select name=\"fileNameSelect\" class=\"beautify_scrollbar\">\n      <option value=\"default\">…</option>\n      <option value=\"{user}\">{user}</option>\n      <option value=\"{creator_id}\">{creator_id}</option>\n      <option value=\"{user_id}\">{user_id}</option>\n      <option value=\"{title}\">{title}</option>\n      <option value=\"{post_id}\">{post_id}</option>\n      <option value=\"{date}\">{date}</option>\n      <option value=\"{task_date}\">{task_date}</option>\n      <option value=\"{index}\">{index}</option>\n      <option value=\"{name}\">{name}</option>\n      <option value=\"{ext}\">{ext}</option>\n      <option value=\"{fee}\">{fee}</option>\n      <option value=\"{tags}\">{tags}</option>\n    </select>\n    &nbsp;\n    <slot data-name=\"saveNamingRule\"></slot>\n    <button\n      class=\"showFileNameTip textButton\"\n      type=\"button\"\n      data-xztext=\"_提示\"\n    ></button>\n  </p>\n  <p class=\"tip tipWithBtn\" id=\"tipCreateFolder\">\n    <span class=\"left\">\n      <span data-xztext=\"_设置文件夹名的提示\"></span>\n      <strong>__defaultNameRule__</strong>\n    </span>\n    <span class=\"right\">\n      <button\n        type=\"button\"\n        class=\"textButton gray1\"\n        id=\"tipCreateFolderBtn\"\n        data-xztext=\"_我知道了\"\n      ></button>\n    </span>\n  </p>\n  <p class=\"fileNameTip tip\">\n    <span data-xztext=\"_设置文件夹名的提示\"></span>\n    <strong>__defaultNameRule__</strong>\n    <br />\n    <span data-xztext=\"_命名标记提醒\"></span>\n    <br />\n    <span class=\"blue\">{user}</span>\n    <span data-xztext=\"_命名标记user\"></span>\n    <br />\n    <span class=\"blue\">{user_id}</span>\n    <span data-xztext=\"_命名标记uid\"></span>\n    <br />\n    <span class=\"blue\">{creator_id}</span>\n    <span data-xztext=\"_命名标记creator_id\"></span>\n    <br />\n    <span class=\"blue\">{title}</span>\n    <span data-xztext=\"_命名标记title\"></span>\n    <br />\n    <span class=\"blue\">{post_id}</span>\n    <span data-xztext=\"_命名标记postid\"></span>\n    <br />\n    <span class=\"blue\">{date}</span>\n    <span data-xztext=\"_命名标记date\"></span>\n    <br />\n    <span class=\"blue\">{task_date}</span>\n    <span data-xztext=\"_命名标记taskDate\"></span>\n    <br />\n    <span class=\"blue\">{index}</span>\n    <span data-xztext=\"_命名标记index\"></span>\n    <br />\n    <span class=\"blue\">{name}</span>\n    <span data-xztext=\"_命名标记name\"></span>\n    <br />\n    <span class=\"blue\">{ext}</span>\n    <span data-xztext=\"_命名标记ext\"></span>\n    <br />\n    <span class=\"blue\">{fee}</span>\n    <span data-xztext=\"_命名标记fee\"></span>\n    <br />\n    <span class=\"blue\">{tags}</span>\n    <span data-xztext=\"_命名标记tags\"></span>\n  </p>\n\n  <p class=\"option\" data-no=\"33\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_非图片的命名规则\"></span>\n    <input\n      type=\"text\"\n      name=\"nameruleForNonImages\"\n      class=\"setinput_style1 blue nameruleForNonImages\"\n      style=\"width: 300px\"\n      value=\"{user}/{date}-{title}/{name}\"\n    />\n  </p>\n\n  <p class=\"option\" data-no=\"31\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_日期格式\"></span>\n    <input\n      type=\"text\"\n      name=\"dateFormat\"\n      class=\"setinput_style1 blue\"\n      style=\"width: 250px\"\n      value=\"YYYY-MM-DD\"\n    />\n    <button\n      type=\"button\"\n      class=\"gray1 textButton showDateTip\"\n      data-xztext=\"_提示\"\n    ></button>\n  </p>\n  <p class=\"dateFormatTip tip\" style=\"display: none\">\n    <span data-xztext=\"_日期格式提示\"></span>\n    <br />\n    <span class=\"blue\">YYYY</span> <span>2021</span>\n    <br />\n    <span class=\"blue\">YY</span> <span>21</span>\n    <br />\n    <span class=\"blue\">MM</span> <span>04</span>\n    <br />\n    <span class=\"blue\">MMM</span> <span>Apr</span>\n    <br />\n    <span class=\"blue\">MMMM</span> <span>April</span>\n    <br />\n    <span class=\"blue\">DD</span> <span>30</span>\n    <br />\n    <span class=\"blue\">hh</span> <span>06</span>\n    <br />\n    <span class=\"blue\">mm</span> <span>40</span>\n    <br />\n    <span class=\"blue\">ss</span> <span>08</span>\n    <br />\n  </p>\n\n  <p class=\"option\" data-no=\"46\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_在序号前面填充0的说明\">\n      <span data-xztext=\"_在序号前面填充0\"></span>\n      <span class=\"gray1\"> ? </span></span\n    >\n    <input\n      type=\"checkbox\"\n      name=\"zeroPadding\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\" tabindex=\"0\"></span>\n    <span class=\"subOptionWrap\" data-show=\"zeroPadding\">\n      <span data-xztext=\"_序号总长度\"></span>\n      <input\n        type=\"text\"\n        name=\"zeroPaddingLength\"\n        class=\"setinput_style1 blue\"\n        value=\"3\"\n        style=\"width: 30px; min-width: 30px\"\n      />\n    </span>\n  </p>\n\n  <p class=\"option\" data-no=\"17\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_自动下载的提示\">\n      <span data-xztext=\"_自动开始下载\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n    <input\n      type=\"checkbox\"\n      name=\"autoStartDownload\"\n      id=\"setQuietDownload\"\n      class=\"need_beautify checkbox_switch\"\n      checked\n    />\n    <span class=\"beautify_switch\"></span>\n  </p>\n\n  <p class=\"option\" data-no=\"16\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_线程数字\">\n      <span data-xztext=\"_下载线程\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n    <input\n      type=\"text\"\n      name=\"downloadThread\"\n      class=\"has_tip setinput_style1 blue\"\n      data-xztip=\"_线程数字\"\n      value=\"3\"\n    />\n  </p>\n\n  <p class=\"option\" data-no=\"52\">\n    <span\n      class=\"has_tip settingNameStyle1\"\n      data-xztip=\"_下载完成后显示通知的说明\"\n    >\n      <span data-xztext=\"_下载完成后显示通知\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n    <input\n      type=\"checkbox\"\n      name=\"showNotificationAfterDownloadComplete\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\" tabindex=\"0\"></span>\n  </p>\n\n  <p class=\"option\" data-no=\"57\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_抓取间隔的说明\">\n      <span data-xztext=\"_抓取间隔\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n\n    <span data-xztext=\"_间隔时间\"></span>\n    <input\n      type=\"text\"\n      name=\"crawlInterval\"\n      class=\"setinput_style1 blue\"\n      value=\"1\"\n    />\n    <span data-xztext=\"_秒\"></span>\n  </p>\n\n  <p class=\"option\" data-no=\"56\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_下载间隔的说明\">\n      <span data-xztext=\"_下载间隔\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n\n    <span data-xztext=\"_间隔时间\"></span>\n    <input\n      type=\"text\"\n      name=\"downloadInterval\"\n      class=\"setinput_style1 blue\"\n      value=\"1\"\n    />\n    <span data-xztext=\"_秒\"></span>\n  </p>\n\n  <p class=\"option\" data-no=\"58\">\n    <span\n      class=\"has_tip settingNameStyle1\"\n      data-xztip=\"_每天下载的文件大小限制的说明\"\n    >\n      <span data-xztext=\"_每天下载的文件大小限制\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n    <input\n      type=\"checkbox\"\n      name=\"totalDownloadLimitSwitch\"\n      class=\"need_beautify checkbox_switch\"\n      checked\n    />\n    <span class=\"beautify_switch\" tabindex=\"0\"></span>\n\n    <span class=\"subOptionWrap\" data-show=\"totalDownloadLimitSwitch\">\n      <input\n        type=\"text\"\n        name=\"totalDownloadLimit\"\n        class=\"setinput_style1 blue\"\n        value=\"10\"\n      />\n      <span>GiB</span>\n    </span>\n    <button\n      class=\"textButton gray1\"\n      type=\"button\"\n      id=\"totalDownloadHistory\"\n      data-xztext=\"_查看历史数据\"\n    ></button>\n  </p>\n\n  <p class=\"option\" data-no=\"28\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_不下载重复文件的提示\">\n      <span data-xztext=\"_不下载重复文件\"></span>\n      <span class=\"gray1\"> ? </span></span\n    >\n    <input\n      type=\"checkbox\"\n      name=\"deduplication\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\" tabindex=\"0\"></span>\n    <span class=\"subOptionWrap\" data-show=\"deduplication\">\n      <button\n        class=\"textButton gray1\"\n        type=\"button\"\n        id=\"exportDownloadRecord\"\n        data-xztext=\"_导出\"\n      ></button>\n      <button\n        class=\"textButton gray1\"\n        type=\"button\"\n        id=\"importDownloadRecord\"\n        data-xztext=\"_导入\"\n      ></button>\n      <button\n        class=\"textButton gray1\"\n        type=\"button\"\n        id=\"clearDownloadRecord\"\n        data-xztext=\"_清除\"\n      ></button>\n    </span>\n    <button\n      class=\"textButton gray1\"\n      type=\"button\"\n      id=\"deduplicationHelp\"\n      data-xztext=\"_提示\"\n    ></button>\n  </p>\n\n  <p class=\"option\" data-no=\"18\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_统一网址格式的说明\">\n      <span data-xztext=\"_统一网址格式\"></span>\n      <span class=\"gray1\"> ? </span>\n    </span>\n    <input\n      type=\"checkbox\"\n      name=\"unifiedURL\"\n      class=\"need_beautify checkbox_switch\"\n      checked\n    />\n    <span class=\"beautify_switch\"></span>\n  </p>\n\n  <p class=\"option\" data-no=\"53\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_高亮显示关键字\"></span>\n    <input\n      type=\"checkbox\"\n      name=\"boldKeywords\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\" tabindex=\"0\"></span>\n  </p>\n\n  <p class=\"option\" data-no=\"41\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_背景图片\"> </span>\n    <input\n      type=\"checkbox\"\n      name=\"bgDisplay\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\" tabindex=\"0\"></span>\n\n    <span class=\"subOptionWrap\" data-show=\"bgDisplay\">\n      <button\n        class=\"textButton gray1\"\n        type=\"button\"\n        id=\"selectBG\"\n        data-xztext=\"_选择文件\"\n      ></button>\n      <button\n        class=\"textButton gray1\"\n        type=\"button\"\n        id=\"clearBG\"\n        data-xztext=\"_清除\"\n      ></button>\n\n      &nbsp;\n      <span data-xztext=\"_对齐方式\"></span>&nbsp;\n      <input\n        type=\"radio\"\n        name=\"bgPositionY\"\n        id=\"bgPosition1\"\n        class=\"need_beautify radio\"\n        value=\"center\"\n        checked\n      />\n      <span class=\"beautify_radio\" tabindex=\"0\"></span>\n      <label for=\"bgPosition1\" data-xztext=\"_居中\"></label>\n      <input\n        type=\"radio\"\n        name=\"bgPositionY\"\n        id=\"bgPosition2\"\n        class=\"need_beautify radio\"\n        value=\"top\"\n      />\n      <span class=\"beautify_radio\" tabindex=\"0\"></span>\n      <label for=\"bgPosition2\" data-xztext=\"_顶部\"></label>\n      <span data-xztext=\"_不透明度\"></span>&nbsp;\n      <input name=\"bgOpacity\" type=\"range\" />\n    </span>\n  </p>\n\n  <p class=\"option\" data-no=\"60\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_颜色主题\"></span>\n    <input\n      type=\"radio\"\n      name=\"theme\"\n      id=\"theme1\"\n      class=\"need_beautify radio\"\n      value=\"auto\"\n      checked\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"theme1\" data-xztext=\"_自动检测\"></label>\n    <input\n      type=\"radio\"\n      name=\"theme\"\n      id=\"theme2\"\n      class=\"need_beautify radio\"\n      value=\"white\"\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"theme2\">White</label>\n    <input\n      type=\"radio\"\n      name=\"theme\"\n      id=\"theme3\"\n      class=\"need_beautify radio\"\n      value=\"dark\"\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"theme3\">Dark</label>\n  </p>\n\n  <p class=\"option\" data-no=\"32\">\n    <span class=\"settingNameStyle1\"><span class=\"key\">Language</span></span>\n    <input\n      type=\"radio\"\n      name=\"userSetLang\"\n      id=\"userSetLang1\"\n      class=\"need_beautify radio\"\n      value=\"auto\"\n      checked\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"userSetLang1\" data-xztext=\"_自动检测\"></label>\n    <input\n      type=\"radio\"\n      name=\"userSetLang\"\n      id=\"userSetLang2\"\n      class=\"need_beautify radio\"\n      value=\"zh-cn\"\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"userSetLang2\">简体中文</label>\n    <input\n      type=\"radio\"\n      name=\"userSetLang\"\n      id=\"userSetLang3\"\n      class=\"need_beautify radio\"\n      value=\"zh-tw\"\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"userSetLang3\">繁體中文</label>\n    <input\n      type=\"radio\"\n      name=\"userSetLang\"\n      id=\"userSetLang4\"\n      class=\"need_beautify radio\"\n      value=\"ja\"\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"userSetLang4\">日本語</label>\n    <input\n      type=\"radio\"\n      name=\"userSetLang\"\n      id=\"userSetLang5\"\n      class=\"need_beautify radio\"\n      value=\"en\"\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"userSetLang5\">English</label>\n    <input\n      type=\"radio\"\n      name=\"userSetLang\"\n      id=\"userSetLang6\"\n      class=\"need_beautify radio\"\n      value=\"ko\"\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"userSetLang6\">한국어</label>\n    <input\n      type=\"radio\"\n      name=\"userSetLang\"\n      id=\"userSetLang7\"\n      class=\"need_beautify radio\"\n      value=\"ru\"\n    />\n    <span class=\"beautify_radio\" tabindex=\"0\"></span>\n    <label for=\"userSetLang7\">Русский</label>\n  </p>\n\n  <p class=\"option\" data-no=\"37\">\n    <span class=\"settingNameStyle1\" data-xztext=\"_管理设置\"></span>\n    <button\n      class=\"textButton gray1\"\n      type=\"button\"\n      id=\"exportSettings\"\n      data-xztext=\"_导出设置\"\n    ></button>\n    <button\n      class=\"textButton gray1\"\n      type=\"button\"\n      id=\"importSettings\"\n      data-xztext=\"_导入设置\"\n    ></button>\n    <button\n      class=\"textButton gray1\"\n      type=\"button\"\n      id=\"resetSettings\"\n      data-xztext=\"_重置设置\"\n    ></button>\n  </p>\n\n  <p class=\"option\" data-no=\"51\">\n    <span class=\"has_tip settingNameStyle1\" data-xztip=\"_显示高级设置说明\">\n      <span data-xztext=\"_显示高级设置\"></span>\n      <span class=\"gray1\"> ? </span></span\n    >\n    <input\n      type=\"checkbox\"\n      name=\"showAdvancedSettings\"\n      class=\"need_beautify checkbox_switch\"\n    />\n    <span class=\"beautify_switch\" tabindex=\"0\"></span>\n  </p>\n</form>\n";
 
+/***/ },
+
+/***/ "./src/ts/manager/Manager.html"
+/*!*************************************!*\
+  !*** ./src/ts/manager/Manager.html ***!
+  \*************************************/
+(module) {
+
+module.exports = "<style>\n:host{display:block;--ink:#182c3e;--sub:#50677b;--action:#1655ac;--good:#006954;--warning:#90420b;--soft:#edf5ff;--line:#d6e0eb;--paper:#fff;--quiet:#f3f6f9;color:var(--ink);font:14px/1.55 \"Yu Gothic UI\",\"Meiryo\",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;padding:0 23px 2px 0}\n:host-context(.theme-dark){--ink:#eff6ff;--sub:#c0cfdd;--action:#99c6ff;--good:#87e3cf;--warning:#ffc28d;--soft:#243d59;--line:#47596d;--paper:#27323d;--quiet:#202932;color-scheme:dark}\n*{box-sizing:border-box} [hidden]{display:none!important}\nbutton,input,select{font:inherit;accent-color:var(--action);color:inherit;max-width:100%} input:not([type=checkbox],[type=radio]),select,button{min-height:34px;border:1px solid var(--line);background:var(--paper);border-radius:7px;padding:5px 10px}\nbutton,summary,label,select{cursor:pointer}button,summary,h2,strong{font-weight:650}button{color:var(--action)}\nbutton:hover:not(:disabled),summary:hover{background:var(--soft)}\nbutton.primary{background:#1655ac;color:white;border-color:#1655ac;padding:7px 16px}\nbutton.primary:hover:not(:disabled){background:#103e82}\nbutton:disabled{opacity:.55;cursor:default}\n:focus-visible{outline:3px solid #498ce1;outline-offset:2px}a,summary{color:var(--action)}\nh2{font-size:18px;margin:0}p{margin:3px 0}small,.note{font-size:13px;color:var(--sub)}\n.good{color:var(--good)}.warn{color:var(--warning)}.line{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}\n.between{justify-content:space-between}.pad{padding:10px 0}.end{justify-content:flex-end}\n.row{display:grid;grid-template-columns:110px 1fr;gap:8px;align-items:center;min-height:41px}\n.row>span:first-child{font-weight:600}\nlabel{display:inline-flex;align-items:center;gap:4px;min-height:30px}input[type=checkbox],input[type=radio]{width:16px;height:16px;margin:0 2px}\n.seg{display:inline-flex;flex-wrap:wrap;gap:3px;padding:3px;background:var(--quiet);border-radius:8px}\n.seg label{position:relative;padding:3px 10px;border-radius:6px;color:var(--sub)}\n.seg label:has(:checked){background:var(--paper);box-shadow:0 1px 4px #11284428;color:var(--action);font-weight:700}\n.seg label:focus-within{outline:2px solid #498ce1}.seg input{position:absolute;opacity:0}\ninput[type=number]{width:95px}#creator{max-width:320px;font-weight:bold}#head{margin-bottom:9px}\nnav{display:flex;gap:10px;border-bottom:1px solid var(--line);margin-bottom:10px}\nnav button{color:var(--sub);border:0;background:transparent;border-bottom:3px solid transparent;border-radius:0;padding:7px 4px}\nnav button[aria-pressed=true]{color:var(--action);border-color:var(--action)}\nnav button:last-child{margin-left:auto}\ndetails{border-top:1px solid var(--line);margin-top:7px}summary{padding:8px 0}#review{background:var(--soft);border-radius:10px;padding:12px 15px;margin-top:6px}\n#review .note{flex:1 1 240px}#result{margin-top:15px;border-top:2px solid var(--line);padding-top:10px}\n.stats{display:flex;flex-wrap:wrap;gap:3px 15px;padding:9px 0}.stats strong{font-size:19px;display:block;line-height:1.35}\n.stats span{font-size:12px;color:var(--sub)}.stats span strong{color:var(--ink)}\n.stats span:last-child strong:not(.zero){color:var(--warning)}\nprogress{width:100%;height:8px;accent-color:var(--good);display:block;margin:6px 0}\n.list>div{padding:7px 0;border-top:1px solid var(--line)}.list{margin-top:6px}\n.list a{white-space:nowrap}.list div.line>span{flex:1 1 160px}.list small{display:block}\n#message:empty{display:none}#message{padding:6px 9px;border-left:3px solid currentColor;margin-bottom:7px}\n#target{margin-bottom:6px}#refresh{font-size:13px;min-height:28px;padding:2px 9px}\n@media(max-width:540px){.row{grid-template-columns:1fr;gap:0;margin:8px 0}nav{gap:4px}#creator{max-width:100%}}\n</style>\n<div class=\"line between\" id=\"head\"><h2>FANBOX <span class=\"good\">→</span> Eagle</h2>\n<div class=\"line\"><span class=\"note\" id=\"connection\">ミニPCを確認中…</span><button id=\"refresh\">更新</button></div></div>\n<nav aria-label=\"Eagleへの取り込み\">\n<button id=\"edit\" aria-pressed=\"true\">作者から取り込む</button><button id=\"history\" aria-pressed=\"false\">履歴と復旧</button>\n<button id=\"advanced\" aria-pressed=\"false\">詳細設定</button></nav>\n<div role=\"status\" id=\"message\"></div>\n<div class=\"line between\" id=\"target\"><div class=\"line\"><select id=\"creator\" aria-label=\"作者を選択\"><option value=\"\">作者を選択</option></select>\n<span class=\"note\" id=\"support\"></span></div><span class=\"note\" id=\"applied\"></span></div>\n<section id=\"editor\">\n<p class=\"note\" id=\"destination\"></p>\n<form id=\"conditions\">\n<div class=\"row\"><span>今回の過去分</span><div class=\"line\"><div class=\"seg\" role=\"group\" aria-label=\"今回の過去分\">\n<label id=\"single\" hidden><input type=\"radio\" name=\"scope\" value=\"one\">この記事</label>\n<label><input type=\"radio\" name=\"scope\" value=\"all\" checked>全期間</label>\n<label><input type=\"radio\" name=\"scope\" value=\"range\">期間指定</label>\n<label><input type=\"radio\" name=\"scope\" value=\"none\">取り込まない</label></div></div></div>\n<div class=\"row\" id=\"range\" hidden><span>日本時間</span><div class=\"line\">\n<label>開始日<input type=\"date\" id=\"first\"></label><label>終了日<input type=\"date\" id=\"last\"></label></div></div>\n<div class=\"row\"><span>これから</span><div class=\"line\"><label><input type=\"checkbox\" id=\"watch\"><span id=\"watchLabel\">新着も自動で取得する</span></label>\n<small id=\"watchHelp\">オフなら現在の設定を維持</small></div></div>\n<div class=\"row\"><span>投稿の条件</span><div class=\"line\"><label><input id=\"free\" type=\"checkbox\">無料</label>\n<label><input id=\"pay\" type=\"checkbox\">有料</label><small>閲覧できる記事のみ</small></div></div>\n<div class=\"row\"><span>保存するもの</span><div class=\"line\" id=\"kinds\"></div></div>\n<details id=\"options\"><summary>金額・音声・PSD・共通の除外条件</summary>\n<div class=\"row\"><span>追加の形式</span><div class=\"line\" id=\"extraKinds\"></div></div>\n<div class=\"row\"><span>有料記事</span><div class=\"line\"><label>下限<input type=\"number\" id=\"min\" min=\"0\" max=\"100000000\" placeholder=\"なし\">円</label>\n<label>上限<input type=\"number\" id=\"max\" min=\"0\" max=\"100000000\" placeholder=\"なし\">円</label></div></div>\n<p class=\"note\" id=\"names\"></p><p class=\"note\">日付・金額・投稿IDはこの画面の条件を使います。新着には終了日を設けません。</p>\n<div class=\"line pad\" id=\"stopRow\" hidden><button type=\"button\" id=\"stop\">この作者の新着取得を停止…</button><small>保存済み・依頼済みの過去分は保持</small></div>\n</details>\n<p id=\"exclusions\" class=\"note\"></p>\n<div class=\"line between\" id=\"review\"><div class=\"note\" id=\"hint\"></div><button class=\"primary\" id=\"preview\" disabled>対象を確認</button></div>\n</form></section>\n<section id=\"recents\" hidden><div class=\"line between\">\n<select id=\"jobs\" aria-label=\"取り込み依頼\"></select><div class=\"line\"><button id=\"previous\">前へ</button><button id=\"next\">次へ</button></div>\n</div></section>\n<section id=\"result\" hidden>\n<div class=\"line between\"><h2 id=\"phase\"></h2><span id=\"time\" class=\"note\"></span></div>\n<p id=\"spec\" class=\"note\"></p><p id=\"articles\"></p><progress id=\"bar\"></progress>\n<div class=\"stats\" id=\"stats\"></div><p id=\"types\"></p><p id=\"progress\" class=\"note\"></p><p class=\"warn\" id=\"reason\"></p>\n<div class=\"line end pad\" id=\"actions\"></div>\n<details id=\"files\"><summary>記事とファイルを確認する</summary>\n<div class=\"line between\">\n<select id=\"filter\" aria-label=\"表示する対象\"><option value=\"issues\">要確認・失敗</option><option value=\"waiting\">登録待ち</option>\n<option value=\"new\">未保存</option><option value=\"all\">全ファイル</option><option value=\"articles\">記事ごとの結果</option></select>\n<span id=\"page\" class=\"note\"></span><div class=\"line\"><button id=\"prevFile\">前へ</button><button id=\"nextFile\">次へ</button></div></div>\n<div id=\"rows\" class=\"list\"></div></details>\n</section>\n<details id=\"outstanding\" hidden><summary>自動取得を含む登録待ち・要確認</summary>\n<div class=\"line between\"><small>表示中の作者の全履歴が対象です。作者を外すと全員分を表示します。</small>\n<div class=\"line\"><button id=\"prevIssue\">前へ</button><button id=\"nextIssue\">次へ</button></div></div>\n<div id=\"issueList\" class=\"list\"></div></details>\n<div id=\"legacy\" class=\"note pad\" hidden>通常ダウンロード、従来の直接登録、接続テスト、全作者への一括反映は以下から操作できます。</div>\n";
+
 /***/ }
 
 /******/ 	});
@@ -11761,23 +13423,25 @@ let __webpack_exports__ = {};
 __webpack_require__.r(__webpack_exports__);
 /* harmony import */ var _UnifiedURL__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(/*! ./UnifiedURL */ "./src/ts/UnifiedURL.ts");
 /* harmony import */ var _auto_AutoScanner__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(/*! ./auto/AutoScanner */ "./src/ts/auto/AutoScanner.ts");
-/* harmony import */ var _ListenPageSwitch__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./ListenPageSwitch */ "./src/ts/ListenPageSwitch.ts");
-/* harmony import */ var _PageType__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./PageType */ "./src/ts/PageType.ts");
-/* harmony import */ var _CenterPanel__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ./CenterPanel */ "./src/ts/CenterPanel.ts");
-/* harmony import */ var _setting_Form__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ./setting/Form */ "./src/ts/setting/Form.ts");
-/* harmony import */ var _spool_SpoolProof__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ./spool/SpoolProof */ "./src/ts/spool/SpoolProof.ts");
-/* harmony import */ var _InitPage__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ./InitPage */ "./src/ts/InitPage.ts");
-/* harmony import */ var _QuickCrawl__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ./QuickCrawl */ "./src/ts/QuickCrawl.ts");
-/* harmony import */ var _Tip__WEBPACK_IMPORTED_MODULE_9__ = __webpack_require__(/*! ./Tip */ "./src/ts/Tip.ts");
-/* harmony import */ var _Tip__WEBPACK_IMPORTED_MODULE_9___default = /*#__PURE__*/__webpack_require__.n(_Tip__WEBPACK_IMPORTED_MODULE_9__);
-/* harmony import */ var _OutputPanel__WEBPACK_IMPORTED_MODULE_10__ = __webpack_require__(/*! ./OutputPanel */ "./src/ts/OutputPanel.ts");
-/* harmony import */ var _download_DownloadControl__WEBPACK_IMPORTED_MODULE_11__ = __webpack_require__(/*! ./download/DownloadControl */ "./src/ts/download/DownloadControl.ts");
-/* harmony import */ var _download_ShowStatusOnTitle__WEBPACK_IMPORTED_MODULE_12__ = __webpack_require__(/*! ./download/ShowStatusOnTitle */ "./src/ts/download/ShowStatusOnTitle.ts");
-/* harmony import */ var _download_Resume__WEBPACK_IMPORTED_MODULE_13__ = __webpack_require__(/*! ./download/Resume */ "./src/ts/download/Resume.ts");
-/* harmony import */ var _ShowNotification__WEBPACK_IMPORTED_MODULE_14__ = __webpack_require__(/*! ./ShowNotification */ "./src/ts/ShowNotification.ts");
-/* harmony import */ var _ShowHowToUse__WEBPACK_IMPORTED_MODULE_15__ = __webpack_require__(/*! ./ShowHowToUse */ "./src/ts/ShowHowToUse.ts");
-/* harmony import */ var _ShowWhatIsNew__WEBPACK_IMPORTED_MODULE_16__ = __webpack_require__(/*! ./ShowWhatIsNew */ "./src/ts/ShowWhatIsNew.ts");
-/* harmony import */ var _CheckUnsupportBrowser__WEBPACK_IMPORTED_MODULE_17__ = __webpack_require__(/*! ./CheckUnsupportBrowser */ "./src/ts/CheckUnsupportBrowser.ts");
+/* harmony import */ var _manager_Reader__WEBPACK_IMPORTED_MODULE_2__ = __webpack_require__(/*! ./manager/Reader */ "./src/ts/manager/Reader.ts");
+/* harmony import */ var _ListenPageSwitch__WEBPACK_IMPORTED_MODULE_3__ = __webpack_require__(/*! ./ListenPageSwitch */ "./src/ts/ListenPageSwitch.ts");
+/* harmony import */ var _PageType__WEBPACK_IMPORTED_MODULE_4__ = __webpack_require__(/*! ./PageType */ "./src/ts/PageType.ts");
+/* harmony import */ var _CenterPanel__WEBPACK_IMPORTED_MODULE_5__ = __webpack_require__(/*! ./CenterPanel */ "./src/ts/CenterPanel.ts");
+/* harmony import */ var _setting_Form__WEBPACK_IMPORTED_MODULE_6__ = __webpack_require__(/*! ./setting/Form */ "./src/ts/setting/Form.ts");
+/* harmony import */ var _spool_SpoolProof__WEBPACK_IMPORTED_MODULE_7__ = __webpack_require__(/*! ./spool/SpoolProof */ "./src/ts/spool/SpoolProof.ts");
+/* harmony import */ var _manager_ManagerPanel__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ./manager/ManagerPanel */ "./src/ts/manager/ManagerPanel.ts");
+/* harmony import */ var _InitPage__WEBPACK_IMPORTED_MODULE_9__ = __webpack_require__(/*! ./InitPage */ "./src/ts/InitPage.ts");
+/* harmony import */ var _QuickCrawl__WEBPACK_IMPORTED_MODULE_10__ = __webpack_require__(/*! ./QuickCrawl */ "./src/ts/QuickCrawl.ts");
+/* harmony import */ var _Tip__WEBPACK_IMPORTED_MODULE_11__ = __webpack_require__(/*! ./Tip */ "./src/ts/Tip.ts");
+/* harmony import */ var _Tip__WEBPACK_IMPORTED_MODULE_11___default = /*#__PURE__*/__webpack_require__.n(_Tip__WEBPACK_IMPORTED_MODULE_11__);
+/* harmony import */ var _OutputPanel__WEBPACK_IMPORTED_MODULE_12__ = __webpack_require__(/*! ./OutputPanel */ "./src/ts/OutputPanel.ts");
+/* harmony import */ var _download_DownloadControl__WEBPACK_IMPORTED_MODULE_13__ = __webpack_require__(/*! ./download/DownloadControl */ "./src/ts/download/DownloadControl.ts");
+/* harmony import */ var _download_ShowStatusOnTitle__WEBPACK_IMPORTED_MODULE_14__ = __webpack_require__(/*! ./download/ShowStatusOnTitle */ "./src/ts/download/ShowStatusOnTitle.ts");
+/* harmony import */ var _download_Resume__WEBPACK_IMPORTED_MODULE_15__ = __webpack_require__(/*! ./download/Resume */ "./src/ts/download/Resume.ts");
+/* harmony import */ var _ShowNotification__WEBPACK_IMPORTED_MODULE_16__ = __webpack_require__(/*! ./ShowNotification */ "./src/ts/ShowNotification.ts");
+/* harmony import */ var _ShowHowToUse__WEBPACK_IMPORTED_MODULE_17__ = __webpack_require__(/*! ./ShowHowToUse */ "./src/ts/ShowHowToUse.ts");
+/* harmony import */ var _ShowWhatIsNew__WEBPACK_IMPORTED_MODULE_18__ = __webpack_require__(/*! ./ShowWhatIsNew */ "./src/ts/ShowWhatIsNew.ts");
+/* harmony import */ var _CheckUnsupportBrowser__WEBPACK_IMPORTED_MODULE_19__ = __webpack_require__(/*! ./CheckUnsupportBrowser */ "./src/ts/CheckUnsupportBrowser.ts");
 /*
  * project: Pixiv Fanbox Downloader
  * author:  xuejianxianzun; 雪见仙尊
@@ -11788,6 +13452,8 @@ __webpack_require__.r(__webpack_exports__);
  * E-mail:  xuejianxianzun@gmail.com
  * QQ group:  853021998
  */
+
+
 
 
 

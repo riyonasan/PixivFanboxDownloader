@@ -9,13 +9,13 @@ class RenderCommentsText {
   private readonly extractTextReg = new RegExp(/<[^<>]+>/g)
 
   // 把评论转换为纯文本，添加到文本内容里
-  public render(result: ResultMeta, data: PostBody) {
-    if (!settings.saveComment) {
+  public render(result: ResultMeta, data: PostBody, prefs = settings) {
+    if (!prefs.saveComment) {
       return
     }
     // 评论会在 HTML 文档中渲染的前提：正文存在且正文以 HTML 格式保存
     // 对于正文受价格限制的投稿不会生成 HTML，评论仍以纯文本保存
-    if (data.body && settings.saveText && settings.textFormat === 'html') {
+    if (data.body && prefs.saveText && prefs.textFormat === 'html') {
       return
     }
     if (!data.commentList || data.commentList.items.length === 0) {

@@ -5,7 +5,7 @@ import { SettingKeys, settings } from './setting/Settings'
 import { msgBox } from './MsgBox'
 import { lang } from './Lang'
 import { getAutoProfile } from './auto/AutoSession'
-import { matchesAutoFee } from './auto/AutoTypes'
+import { AutoCreatorProfile, Kind, matchesAutoFee } from './auto/AutoTypes'
 
 /** 过滤选项，所有字段都是可选的 */
 interface FilterOption {
@@ -23,6 +23,13 @@ interface FilterOption {
   title?: string
   /**文件名（原名，不是下载器重命名后的名字） */
   name?: string
+}
+
+export function kindOf(ext: string): Kind {
+  for (const [key, values] of Object.entries(Config.fileType)) {
+    if (values.includes(ext.toLowerCase())) return key === 'compressed' ? 'zip' : key as Kind
+  }
+  return 'other'
 }
 
 // 审查每个文件的数据，决定是否要下载它
@@ -154,7 +161,14 @@ class Filter {
 
   // 检查投稿是否符合过滤器的要求
   // 想要检查哪些数据就传递哪些数据，不需要传递 FilterOption 的所有选项
-  public check(option: FilterOption) {
+  public check(option: FilterOption, profile: AutoCreatorProfile | null = getAutoProfile(), prefs = settings) {
+    // Manager selections inherit just the title and filename exclusions.
+    if (profile?.kinds) {
+      return (!option.ext || profile.kinds.includes(kindOf(option.ext))) &&
+        (option.fee === undefined || matchesAutoFee(profile, option.fee)) &&
+        this.checkTitltMustText(option.title, prefs) && this.checkTitltCannotText(option.title, prefs) &&
+        this.checkFileNameInclude(option.name, prefs) && this.checkFileNameExclude(option.name, prefs)
+    }
     if (!this.checkFileType(option.ext)) {
       return false
     }
@@ -313,17 +327,17 @@ class Filter {
     )
   }
 
-  private checkTitltMustText(title: FilterOption['title']) {
+  private checkTitltMustText(title: FilterOption['title'], prefs = settings) {
     if (
-      !settings.titleMustTextSwitch ||
+      !prefs.titleMustTextSwitch ||
       !title ||
-      settings.titleMustText.length === 0
+      prefs.titleMustText.length === 0
     ) {
       return true
     }
 
     title = title.toLowerCase()
-    const match = settings.titleMustText.filter((str) =>
+    const match = prefs.titleMustText.filter((str) =>
       title!.includes(str.toLowerCase()),
     )
     if (match.length === 0) {
@@ -332,17 +346,17 @@ class Filter {
     return true
   }
 
-  private checkTitltCannotText(title: FilterOption['title']) {
+  private checkTitltCannotText(title: FilterOption['title'], prefs = settings) {
     if (
-      !settings.titleCannotTextSwitch ||
+      !prefs.titleCannotTextSwitch ||
       !title ||
-      settings.titleCannotText.length === 0
+      prefs.titleCannotText.length === 0
     ) {
       return true
     }
 
     title = title.toLowerCase()
-    const match = settings.titleCannotText.filter((str) =>
+    const match = prefs.titleCannotText.filter((str) =>
       title!.includes(str.toLowerCase()),
     )
     if (match.length > 0) {
@@ -351,31 +365,31 @@ class Filter {
     return true
   }
 
-  private checkFileNameInclude(name: FilterOption['name']) {
+  private checkFileNameInclude(name: FilterOption['name'], prefs = settings) {
     if (
-      !settings.fileNameIncludeSwitch ||
-      settings.fileNameInclude.length === 0 ||
+      !prefs.fileNameIncludeSwitch ||
+      prefs.fileNameInclude.length === 0 ||
       !name
     ) {
       return true
     }
 
-    const find = settings.fileNameInclude.some((str) =>
+    const find = prefs.fileNameInclude.some((str) =>
       name.toLowerCase().includes(str.toLowerCase()),
     )
     return find
   }
 
-  private checkFileNameExclude(name: FilterOption['name']) {
+  private checkFileNameExclude(name: FilterOption['name'], prefs = settings) {
     if (
-      !settings.fileNameExcludeSwitch ||
-      settings.fileNameExclude.length === 0 ||
+      !prefs.fileNameExcludeSwitch ||
+      prefs.fileNameExclude.length === 0 ||
       !name
     ) {
       return true
     }
 
-    const find = settings.fileNameExclude.some((str) =>
+    const find = prefs.fileNameExclude.some((str) =>
       name.toLowerCase().includes(str.toLowerCase()),
     )
     return !find
