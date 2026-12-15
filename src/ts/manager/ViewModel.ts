@@ -54,7 +54,9 @@ const reasons: Record<string, string> = {
   missing: '削除または非公開の可能性があります',
   offline: 'Eagle未接続。登録前に再確認します',
   existing: '名前・形式と元記事が一致。原本は未照合',
-  ambiguous: '同名の別ファイルの可能性があります',
+  ambiguous: '同名の別ファイルの可能性があります。原本は未照合です',
+  damaged_name:
+    'Eagleの名前に文字化けがあります。元記事と連番は一致、原本は未照合',
   ambiguous_registration: '登録候補が複数あります',
   ambiguous_duplicate: '同名の候補が複数あります',
   registration_unconfirmed:
@@ -157,15 +159,14 @@ export function counts(job: Job) {
   )
   const registered = files.done || 0
   const attention =
-    (files.held || 0) +
-    (files.failed || 0) +
-    (files.candidate || 0) +
-    (files.previous || 0)
+    (files.held || 0) + (files.failed || 0) + (files.previous || 0)
+  const candidates = files.candidate || 0
   return {
     total: sum(files) - (files.excluded || 0),
     articles: sum(job.posts),
     waiting,
     registered,
+    candidates,
     attention,
     saved: registered + waiting + (files.held || 0) + (files.previous || 0),
   }

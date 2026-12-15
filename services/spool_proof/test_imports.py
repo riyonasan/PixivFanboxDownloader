@@ -48,7 +48,7 @@ class ImportTests(unittest.TestCase):
         return self.api.handle(verb,body,verb in ('claim','heartbeat','report','touch'))
 
     def heartbeat(self):
-        self.call('heartbeat',protocol=VERSION,version='5.2.0')
+        self.call('heartbeat',protocol=VERSION,version='5.2.1')
 
     def claim(self):
         return self.call('claim')
@@ -236,6 +236,14 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.detail()['items'][0]['reason'],'missing')
         self.now += 16000
         self.assertEqual([x['file_id'] for x in self.claim()['files']],['image:second'])
+
+    def test_legacy_title_with_replacement_character_never_runs_in_bulk(self):
+        self.eagle.preview=lambda url,files:{'image:old':'damaged_name'}
+        self.prepare([entry('old'),entry('fresh')])
+        self.assertEqual(self.detail()['files'],{'candidate':1,'new':1})
+        self.assertEqual(self.detail()['items'][0]['reason'],'damaged_name')
+        self.action('confirm')
+        self.assertEqual([f['file_id'] for f in self.claim()['files']],['image:fresh'])
 
     def test_preview_is_read_only_and_only_selection_limits_scope(self):
         self.prepare([entry(),entry('second')])

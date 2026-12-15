@@ -10863,12 +10863,14 @@ class Results extends _Commands__WEBPACK_IMPORTED_MODULE_2__.View {
     run;
     job;
     page = 0;
+    filterChosen = false;
     selected = new Set();
     blocked = false;
     constructor(root, run) {
         super(root);
         this.run = run;
         this.el('filter').onchange = () => {
+            this.filterChosen = true;
             this.page = 0;
             this.rows();
         };
@@ -10889,15 +10891,28 @@ class Results extends _Commands__WEBPACK_IMPORTED_MODULE_2__.View {
             this.page = 0;
             this.selected.clear();
             this.el('files').open = false;
-            this.el('filter').value = 'issues';
+            this.filterChosen = false;
         }
         this.job = job;
         this.blocked = blocked;
         this.hide('result', !job);
         if (!job)
             return;
-        const { total, articles, registered, saved, waiting, attention } = (0,_ViewModel__WEBPACK_IMPORTED_MODULE_1__.counts)(job);
+        const { total, articles, registered, saved, waiting, attention, candidates, } = (0,_ViewModel__WEBPACK_IMPORTED_MODULE_1__.counts)(job);
         const { files, posts } = job;
+        if (!this.filterChosen && !this.el('files').open) {
+            this.el('filter').value = attention
+                ? 'issues'
+                : files.new
+                    ? 'new'
+                    : waiting
+                        ? 'waiting'
+                        : candidates
+                            ? 'candidate'
+                            : total
+                                ? 'all'
+                                : 'articles';
+        }
         const inspected = articles - (posts.inspect || 0);
         const complete = job.phase === 'finished' &&
             total > 0 &&
@@ -10929,7 +10944,9 @@ class Results extends _Commands__WEBPACK_IMPORTED_MODULE_2__.View {
         const bar = this.el('bar');
         bar.setAttribute('aria-label', job.confirmed ? 'Eagle登録の進捗' : '対象確認の進捗');
         bar.hidden = job.spec.scope === 'none';
-        bar.max = Math.max(1, job.confirmed ? total : articles);
+        bar.max = Math.max(1, job.confirmed ? total - candidates : articles);
+        if (job.confirmed && total === candidates)
+            bar.hidden = true;
         if (['listing', 'delta'].includes(job.phase))
             bar.removeAttribute('value');
         else
@@ -10939,13 +10956,19 @@ class Results extends _Commands__WEBPACK_IMPORTED_MODULE_2__.View {
             const values = [
                 ['対象', total],
                 ['未保存', files.new || 0],
-                ['保存済み', saved],
-                ['Eagle登録済み', registered],
-                ['登録待ち', waiting],
-                ['要確認', attention],
+                ['既存候補', candidates],
             ];
+            if (files.lookup)
+                values.push(['検索中', files.lookup]);
+            if (job.confirmed || waiting || files.held)
+                values.push(['保存済み', saved]);
+            values.push(['Eagle登録済み', registered]);
+            if (job.confirmed || waiting)
+                values.push(['登録待ち', waiting]);
+            if (job.confirmed || attention)
+                values.push(['要確認', attention]);
             for (const [name, n] of values) {
-                const value = (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('span', name);
+                const value = (0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('span', name, name === '要確認' && n ? 'warn' : '');
                 value.prepend((0,_Commands__WEBPACK_IMPORTED_MODULE_2__.element)('strong', String(n), n ? '' : 'zero'));
                 this.el('stats').append(value);
             }
@@ -10976,30 +10999,34 @@ class Results extends _Commands__WEBPACK_IMPORTED_MODULE_2__.View {
         ]
             .filter(Boolean)
             .join(' ／ '));
+        const damaged = job.items.filter((f) => f.state === 'candidate' && f.reason === 'damaged_name').length;
+        this.text('candidates', candidates
+            ? '既存候補は一括取得から除外します。必要な分だけ原本を照合できます。'
+            : '');
         const notices = [
-            files.lookup && 'Eagleで既存候補を検索中です。',
+            damaged &&
+                '既存候補のうち ' + damaged + ' 件はEagleの名前に文字化けがあります。',
             files.previous &&
                 '従来の画像受付 ' +
                     files.previous +
                     '件は原寸未確認です。登録済みの原本数に含めず、再取得も行いません。',
             (0,_ViewModel__WEBPACK_IMPORTED_MODULE_1__.reason)(job.pause || job.last_error),
-            files.candidate &&
-                '既存候補 ' +
-                    files.candidate +
-                    '件は一括取得をスキップ。必要なものだけ原本を取得して照合できます。',
             job.offline &&
                 'Eagle未接続で調べた ' + job.offline + '件は登録前に照合します。',
             files.held &&
                 'Eagleで未確認 ' + files.held + '件。下の詳細から照合できます。',
             files.failed &&
                 '未保存の失敗 ' + files.failed + '件。該当分のみ再試行できます。',
-            !job.confirmed &&
-                job.phase === 'ready' &&
-                !files.new &&
-                job.spec.watch === 'keep' &&
-                '新たに取得する対象がありません。',
-            job.selected && '選択したファイルだけを処理しました。',
         ];
+        const note = !job.confirmed &&
+            job.phase === 'ready' &&
+            !files.new &&
+            job.spec.watch === 'keep'
+            ? '新たに取得する対象がありません。'
+            : job.selected
+                ? '選択したファイルだけが取得対象です。'
+                : '';
+        this.text('scopeNote', note);
         this.text('reason', notices.filter(Boolean).join(' '));
         this.actions();
         this.rows();
@@ -11079,9 +11106,11 @@ class Results extends _Commands__WEBPACK_IMPORTED_MODULE_2__.View {
             : job.items.filter((f) => filter === 'all' ||
                 filter === f.state ||
                 (filter === 'issues' &&
-                    ['candidate', 'failed', 'held', 'previous'].includes(f.state)) ||
+                    ['failed', 'held', 'previous'].includes(f.state)) ||
                 (filter === 'waiting' &&
                     ['pending', 'retry', 'checking', 'submitting'].includes(f.state)));
+        if (filter === 'candidate')
+            items.sort((a, b) => Number(a.reason === 'existing') - Number(b.reason === 'existing'));
         const total = Math.max(1, Math.ceil(items.length / 25));
         this.page = Math.max(0, Math.min(this.page, total - 1));
         this.disable('prevFile', this.page === 0);
@@ -11191,7 +11220,8 @@ const reasons = {
     missing: '削除または非公開の可能性があります',
     offline: 'Eagle未接続。登録前に再確認します',
     existing: '名前・形式と元記事が一致。原本は未照合',
-    ambiguous: '同名の別ファイルの可能性があります',
+    ambiguous: '同名の別ファイルの可能性があります。原本は未照合です',
+    damaged_name: 'Eagleの名前に文字化けがあります。元記事と連番は一致、原本は未照合',
     ambiguous_registration: '登録候補が複数あります',
     ambiguous_duplicate: '同名の候補が複数あります',
     registration_unconfirmed: 'Eagleで登録を確認できません。形式と元記事を確認してください',
@@ -11276,15 +11306,14 @@ function counts(job) {
     const files = job.files;
     const waiting = ['pending', 'retry', 'checking', 'submitting'].reduce((n, key) => n + (files[key] || 0), 0);
     const registered = files.done || 0;
-    const attention = (files.held || 0) +
-        (files.failed || 0) +
-        (files.candidate || 0) +
-        (files.previous || 0);
+    const attention = (files.held || 0) + (files.failed || 0) + (files.previous || 0);
+    const candidates = files.candidate || 0;
     return {
         total: sum(files) - (files.excluded || 0),
         articles: sum(job.posts),
         waiting,
         registered,
+        candidates,
         attention,
         saved: registered + waiting + (files.held || 0) + (files.previous || 0),
     };
@@ -13346,7 +13375,7 @@ module.exports = "<form class=\"settingForm\">\n  <details class=\"option\">\n  
   \*************************************/
 (module) {
 
-module.exports = "<style>\n:host{display:block;--ink:#182c3e;--sub:#50677b;--action:#1655ac;--good:#006954;--warning:#90420b;--soft:#edf5ff;--line:#d6e0eb;--paper:#fff;--quiet:#f3f6f9;color:var(--ink);font:14px/1.55 \"Yu Gothic UI\",\"Meiryo\",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;padding:0 23px 2px 0}\n:host-context(.theme-dark){--ink:#eff6ff;--sub:#c0cfdd;--action:#99c6ff;--good:#87e3cf;--warning:#ffc28d;--soft:#243d59;--line:#47596d;--paper:#27323d;--quiet:#202932;color-scheme:dark}\n*{box-sizing:border-box} [hidden]{display:none!important}\nbutton,input,select{font:inherit;accent-color:var(--action);color:inherit;max-width:100%} input:not([type=checkbox],[type=radio]),select,button{min-height:34px;border:1px solid var(--line);background:var(--paper);border-radius:7px;padding:5px 10px}\nbutton,summary,label,select{cursor:pointer}button,summary,h2,strong{font-weight:650}button{color:var(--action)}\nbutton:hover:not(:disabled),summary:hover{background:var(--soft)}\nbutton.primary{background:#1655ac;color:white;border-color:#1655ac;padding:7px 16px}\nbutton.primary:hover:not(:disabled){background:#103e82}\nbutton:disabled{opacity:.55;cursor:default}\n:focus-visible{outline:3px solid #498ce1;outline-offset:2px}a,summary{color:var(--action)}\nh2{font-size:18px;margin:0}p{margin:3px 0}small,.note{font-size:13px;color:var(--sub)}\n.good{color:var(--good)}.warn{color:var(--warning)}.line{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}\n.between{justify-content:space-between}.pad{padding:10px 0}.end{justify-content:flex-end}\n.row{display:grid;grid-template-columns:110px 1fr;gap:8px;align-items:center;min-height:41px}\n.row>span:first-child{font-weight:600}\nlabel{display:inline-flex;align-items:center;gap:4px;min-height:30px}input[type=checkbox],input[type=radio]{width:16px;height:16px;margin:0 2px}\n.seg{display:inline-flex;flex-wrap:wrap;gap:3px;padding:3px;background:var(--quiet);border-radius:8px}\n.seg label{position:relative;padding:3px 10px;border-radius:6px;color:var(--sub)}\n.seg label:has(:checked){background:var(--paper);box-shadow:0 1px 4px #11284428;color:var(--action);font-weight:700}\n.seg label:focus-within{outline:2px solid #498ce1}.seg input{position:absolute;opacity:0}\ninput[type=number]{width:95px}#creator{max-width:320px;font-weight:bold}#head{margin-bottom:9px}\nnav{display:flex;gap:10px;border-bottom:1px solid var(--line);margin-bottom:10px}\nnav button{color:var(--sub);border:0;background:transparent;border-bottom:3px solid transparent;border-radius:0;padding:7px 4px}\nnav button[aria-pressed=true]{color:var(--action);border-color:var(--action)}\nnav button:last-child{margin-left:auto}\ndetails{border-top:1px solid var(--line);margin-top:7px}summary{padding:8px 0}#review{background:var(--soft);border-radius:10px;padding:12px 15px;margin-top:6px}\n#review .note{flex:1 1 240px}#result{margin-top:15px;border-top:2px solid var(--line);padding-top:10px}\n.stats{display:flex;flex-wrap:wrap;gap:3px 15px;padding:9px 0}.stats strong{font-size:19px;display:block;line-height:1.35}\n.stats span{font-size:12px;color:var(--sub)}.stats span strong{color:var(--ink)}\n.stats span:last-child strong:not(.zero){color:var(--warning)}\nprogress{width:100%;height:8px;accent-color:var(--good);display:block;margin:6px 0}\n.list>div{padding:7px 0;border-top:1px solid var(--line)}.list{margin-top:6px}\n.list a{white-space:nowrap}.list div.line>span{flex:1 1 160px}.list small{display:block}\n#message:empty{display:none}#message{padding:6px 9px;border-left:3px solid currentColor;margin-bottom:7px}\n#target{margin-bottom:6px}#refresh{font-size:13px;min-height:28px;padding:2px 9px}\n@media(max-width:540px){.row{grid-template-columns:1fr;gap:0;margin:8px 0}nav{gap:4px}#creator{max-width:100%}}\n</style>\n<div class=\"line between\" id=\"head\"><h2>FANBOX <span class=\"good\">→</span> Eagle</h2>\n<div class=\"line\"><span class=\"note\" id=\"connection\">ミニPCを確認中…</span><button id=\"refresh\">更新</button></div></div>\n<nav aria-label=\"Eagleへの取り込み\">\n<button id=\"edit\" aria-pressed=\"true\">作者から取り込む</button><button id=\"history\" aria-pressed=\"false\">履歴と復旧</button>\n<button id=\"advanced\" aria-pressed=\"false\">詳細設定</button></nav>\n<div role=\"status\" id=\"message\"></div>\n<div class=\"line between\" id=\"target\"><div class=\"line\"><select id=\"creator\" aria-label=\"作者を選択\"><option value=\"\">作者を選択</option></select>\n<span class=\"note\" id=\"support\"></span></div><span class=\"note\" id=\"applied\"></span></div>\n<section id=\"editor\">\n<p class=\"note\" id=\"destination\"></p>\n<form id=\"conditions\">\n<div class=\"row\"><span>今回の過去分</span><div class=\"line\"><div class=\"seg\" role=\"group\" aria-label=\"今回の過去分\">\n<label id=\"single\" hidden><input type=\"radio\" name=\"scope\" value=\"one\">この記事</label>\n<label><input type=\"radio\" name=\"scope\" value=\"all\" checked>全期間</label>\n<label><input type=\"radio\" name=\"scope\" value=\"range\">期間指定</label>\n<label><input type=\"radio\" name=\"scope\" value=\"none\">取り込まない</label></div></div></div>\n<div class=\"row\" id=\"range\" hidden><span>日本時間</span><div class=\"line\">\n<label>開始日<input type=\"date\" id=\"first\"></label><label>終了日<input type=\"date\" id=\"last\"></label></div></div>\n<div class=\"row\"><span>これから</span><div class=\"line\"><label><input type=\"checkbox\" id=\"watch\"><span id=\"watchLabel\">新着も自動で取得する</span></label>\n<small id=\"watchHelp\">オフなら現在の設定を維持</small></div></div>\n<div class=\"row\"><span>投稿の条件</span><div class=\"line\"><label><input id=\"free\" type=\"checkbox\">無料</label>\n<label><input id=\"pay\" type=\"checkbox\">有料</label><small>閲覧できる記事のみ</small></div></div>\n<div class=\"row\"><span>保存するもの</span><div class=\"line\" id=\"kinds\"></div></div>\n<details id=\"options\"><summary>金額・音声・PSD・共通の除外条件</summary>\n<div class=\"row\"><span>追加の形式</span><div class=\"line\" id=\"extraKinds\"></div></div>\n<div class=\"row\"><span>有料記事</span><div class=\"line\"><label>下限<input type=\"number\" id=\"min\" min=\"0\" max=\"100000000\" placeholder=\"なし\">円</label>\n<label>上限<input type=\"number\" id=\"max\" min=\"0\" max=\"100000000\" placeholder=\"なし\">円</label></div></div>\n<p class=\"note\" id=\"names\"></p><p class=\"note\">日付・金額・投稿IDはこの画面の条件を使います。新着には終了日を設けません。</p>\n<div class=\"line pad\" id=\"stopRow\" hidden><button type=\"button\" id=\"stop\">この作者の新着取得を停止…</button><small>保存済み・依頼済みの過去分は保持</small></div>\n</details>\n<p id=\"exclusions\" class=\"note\"></p>\n<div class=\"line between\" id=\"review\"><div class=\"note\" id=\"hint\"></div><button class=\"primary\" id=\"preview\" disabled>対象を確認</button></div>\n</form></section>\n<section id=\"recents\" hidden><div class=\"line between\">\n<select id=\"jobs\" aria-label=\"取り込み依頼\"></select><div class=\"line\"><button id=\"previous\">前へ</button><button id=\"next\">次へ</button></div>\n</div></section>\n<section id=\"result\" hidden>\n<div class=\"line between\"><h2 id=\"phase\"></h2><span id=\"time\" class=\"note\"></span></div>\n<p id=\"spec\" class=\"note\"></p><p id=\"articles\"></p><progress id=\"bar\"></progress>\n<div class=\"stats\" id=\"stats\"></div><p id=\"types\"></p><p id=\"progress\" class=\"note\"></p><p class=\"warn\" id=\"reason\"></p>\n<div class=\"line end pad\" id=\"actions\"></div>\n<details id=\"files\"><summary>記事とファイルを確認する</summary>\n<div class=\"line between\">\n<select id=\"filter\" aria-label=\"表示する対象\"><option value=\"issues\">要確認・失敗</option><option value=\"waiting\">登録待ち</option>\n<option value=\"new\">未保存</option><option value=\"all\">全ファイル</option><option value=\"articles\">記事ごとの結果</option></select>\n<span id=\"page\" class=\"note\"></span><div class=\"line\"><button id=\"prevFile\">前へ</button><button id=\"nextFile\">次へ</button></div></div>\n<div id=\"rows\" class=\"list\"></div></details>\n</section>\n<details id=\"outstanding\" hidden><summary>自動取得を含む登録待ち・要確認</summary>\n<div class=\"line between\"><small>表示中の作者の全履歴が対象です。作者を外すと全員分を表示します。</small>\n<div class=\"line\"><button id=\"prevIssue\">前へ</button><button id=\"nextIssue\">次へ</button></div></div>\n<div id=\"issueList\" class=\"list\"></div></details>\n<div id=\"legacy\" class=\"note pad\" hidden>通常ダウンロード、従来の直接登録、接続テスト、全作者への一括反映は以下から操作できます。</div>\n";
+module.exports = "<style>\n:host{display:block;--ink:#182c3e;--sub:#50677b;--action:#1655ac;--good:#006954;--warning:#90420b;--soft:#edf5ff;--line:#d6e0eb;--paper:#fff;--quiet:#f3f6f9;color:var(--ink);font:14px/1.55 \"Yu Gothic UI\",\"Meiryo\",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;padding:0 20px 2px 0!important}\n:host-context(.theme-dark){--ink:#eff6ff;--sub:#c0cfdd;--action:#99c6ff;--good:#87e3cf;--warning:#ffc28d;--soft:#243d59;--line:#47596d;--paper:#27323d;--quiet:#202932;color-scheme:dark}\n*{box-sizing:border-box} [hidden]{display:none!important}\nbutton,input,select{font:inherit;accent-color:var(--action);color:inherit;max-width:100%} input:not([type=checkbox],[type=radio]),select,button{min-height:34px;border:1px solid var(--line);background:var(--paper);border-radius:7px;padding:5px 10px}\nbutton,summary,label,select{cursor:pointer}button,summary,h2,strong{font-weight:650}button{color:var(--action)}\nbutton:hover:not(:disabled),summary:hover{background:var(--soft)}\nbutton.primary{background:#1655ac;color:white;border-color:#1655ac;padding:7px 16px}\nbutton.primary:hover:not(:disabled){background:#103e82}\nbutton:disabled{opacity:.55;cursor:default}\n:focus-visible{outline:3px solid #498ce1;outline-offset:2px}a,summary{color:var(--action)}\nh2{font-size:18px;margin:0}p{margin:3px 0}small,.note{font-size:13px;color:var(--sub)}\n.good{color:var(--good)}.warn{color:var(--warning)}.line{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}\n.between{justify-content:space-between}.pad{padding:10px 0}.end{justify-content:flex-end}\n.row{display:grid;grid-template-columns:110px 1fr;gap:8px;align-items:center;min-height:41px}\n.row>span:first-child{font-weight:600}\nlabel{display:inline-flex;align-items:center;gap:4px;min-height:30px}input[type=checkbox],input[type=radio]{width:16px;height:16px;margin:0 2px}\n.seg{display:inline-flex;flex-wrap:wrap;gap:3px;padding:3px;background:var(--quiet);border-radius:8px}\n.seg label{position:relative;padding:3px 10px;border-radius:6px;color:var(--sub)}\n.seg label:has(:checked){background:var(--paper);box-shadow:0 1px 4px #11284428;color:var(--action);font-weight:700}\n.seg label:focus-within{outline:2px solid #498ce1}.seg input{position:absolute;opacity:0}\ninput[type=number]{width:95px}#creator{max-width:320px;font-weight:bold}#head{margin-bottom:9px}\nnav{display:flex;gap:10px;border-bottom:1px solid var(--line);margin-bottom:10px}\nnav button{color:var(--sub);border:0;background:transparent;border-bottom:3px solid transparent;border-radius:0;padding:7px 4px}\nnav button[aria-pressed=true]{color:var(--action);border-color:var(--action)}\nnav button:last-child{margin-left:auto}\ndetails{border-top:1px solid var(--line);margin-top:7px}summary{padding:8px 0}#review{background:var(--soft);border-radius:10px;padding:12px 15px;margin-top:6px}\n#review .note{flex:1 1 240px}#result{margin-top:15px;border-top:2px solid var(--line);padding-top:10px}\n.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(80px,1fr));gap:6px;padding:9px 12px;background:var(--quiet);border-radius:8px;margin:9px 0}.stats strong{font-size:19px;display:block;line-height:1.35}\n.stats span{font-size:12px;color:var(--sub)}.stats span strong{color:var(--ink)}\n.stats span.warn strong{color:var(--warning)}\n#candidates:empty,#scopeNote:empty,#reason:empty{display:none}\nprogress{width:100%;height:8px;accent-color:var(--good);display:block;margin:6px 0}\n.list>div{padding:7px 0;border-top:1px solid var(--line)}.list{margin-top:6px}\n.list a{white-space:nowrap}.list div.line>span{flex:1 1 160px}.list small{display:block}\n#message:empty{display:none}#message{padding:6px 9px;border-left:3px solid currentColor;margin-bottom:7px}\n#target{margin-bottom:6px}#refresh{font-size:13px;min-height:28px;padding:2px 9px}\n@media(max-width:540px){.row{grid-template-columns:1fr;gap:0;margin:8px 0}nav{gap:4px}#creator{max-width:100%}}\n</style>\n<div class=\"line between\" id=\"head\"><h2>FANBOX <span class=\"good\">→</span> Eagle</h2>\n<div class=\"line\"><span class=\"note\" id=\"connection\">ミニPCを確認中…</span><button id=\"refresh\">更新</button></div></div>\n<nav aria-label=\"Eagleへの取り込み\">\n<button id=\"edit\" aria-pressed=\"true\">作者から取り込む</button><button id=\"history\" aria-pressed=\"false\">履歴と復旧</button>\n<button id=\"advanced\" aria-pressed=\"false\">詳細設定</button></nav>\n<div role=\"status\" id=\"message\"></div>\n<div class=\"line between\" id=\"target\"><div class=\"line\"><select id=\"creator\" aria-label=\"作者を選択\"><option value=\"\">作者を選択</option></select>\n<span class=\"note\" id=\"support\"></span></div><span class=\"note\" id=\"applied\"></span></div>\n<section id=\"editor\">\n<p class=\"note\" id=\"destination\"></p>\n<form id=\"conditions\">\n<div class=\"row\"><span>今回の過去分</span><div class=\"line\"><div class=\"seg\" role=\"group\" aria-label=\"今回の過去分\">\n<label id=\"single\" hidden><input type=\"radio\" name=\"scope\" value=\"one\">この記事</label>\n<label><input type=\"radio\" name=\"scope\" value=\"all\" checked>全期間</label>\n<label><input type=\"radio\" name=\"scope\" value=\"range\">期間指定</label>\n<label><input type=\"radio\" name=\"scope\" value=\"none\">取り込まない</label></div></div></div>\n<div class=\"row\" id=\"range\" hidden><span>日本時間</span><div class=\"line\">\n<label>開始日<input type=\"date\" id=\"first\"></label><label>終了日<input type=\"date\" id=\"last\"></label></div></div>\n<div class=\"row\"><span>これから</span><div class=\"line\"><label><input type=\"checkbox\" id=\"watch\"><span id=\"watchLabel\">新着も自動で取得する</span></label>\n<small id=\"watchHelp\">オフなら現在の設定を維持</small></div></div>\n<div class=\"row\"><span>投稿の条件</span><div class=\"line\"><label><input id=\"free\" type=\"checkbox\">無料</label>\n<label><input id=\"pay\" type=\"checkbox\">有料</label><small>閲覧できる記事のみ</small></div></div>\n<div class=\"row\"><span>保存するもの</span><div class=\"line\" id=\"kinds\"></div></div>\n<details id=\"options\"><summary>金額・音声・PSD・共通の除外条件</summary>\n<div class=\"row\"><span>追加の形式</span><div class=\"line\" id=\"extraKinds\"></div></div>\n<div class=\"row\"><span>有料記事</span><div class=\"line\"><label>下限<input type=\"number\" id=\"min\" min=\"0\" max=\"100000000\" placeholder=\"なし\">円</label>\n<label>上限<input type=\"number\" id=\"max\" min=\"0\" max=\"100000000\" placeholder=\"なし\">円</label></div></div>\n<p class=\"note\" id=\"names\"></p><p class=\"note\">日付・金額・投稿IDはこの画面の条件を使います。新着には終了日を設けません。</p>\n<div class=\"line pad\" id=\"stopRow\" hidden><button type=\"button\" id=\"stop\">この作者の新着取得を停止…</button><small>保存済み・依頼済みの過去分は保持</small></div>\n</details>\n<p id=\"exclusions\" class=\"note\"></p>\n<div class=\"line between\" id=\"review\"><div class=\"note\" id=\"hint\"></div><button class=\"primary\" id=\"preview\" disabled>対象を確認</button></div>\n</form></section>\n<section id=\"recents\" hidden><div class=\"line between\">\n<select id=\"jobs\" aria-label=\"取り込み依頼\"></select><div class=\"line\"><button id=\"previous\">前へ</button><button id=\"next\">次へ</button></div>\n</div></section>\n<section id=\"result\" hidden>\n<div class=\"line between\"><h2 id=\"phase\"></h2><span id=\"time\" class=\"note\"></span></div>\n<p id=\"spec\" class=\"note\"></p><p id=\"articles\"></p><progress id=\"bar\"></progress>\n<div class=\"stats\" id=\"stats\"></div><p id=\"types\"></p><p id=\"progress\" class=\"note\"></p>\n<p class=\"note\" id=\"candidates\"></p><p class=\"good\" id=\"scopeNote\"></p><p class=\"warn\" id=\"reason\"></p>\n<div class=\"line end pad\" id=\"actions\"></div>\n<details id=\"files\"><summary>記事とファイルを確認する</summary>\n<div class=\"line between\">\n<select id=\"filter\" aria-label=\"表示する対象\"><option value=\"issues\">要確認・失敗</option><option value=\"candidate\">既存候補</option><option value=\"waiting\">登録待ち</option>\n<option value=\"new\">未保存</option><option value=\"all\">全ファイル</option><option value=\"articles\">記事ごとの結果</option></select>\n<span id=\"page\" class=\"note\"></span><div class=\"line\"><button id=\"prevFile\">前へ</button><button id=\"nextFile\">次へ</button></div></div>\n<div id=\"rows\" class=\"list\"></div></details>\n</section>\n<details id=\"outstanding\" hidden><summary>自動取得を含む登録待ち・要確認</summary>\n<div class=\"line between\"><small>表示中の作者の全履歴が対象です。作者を外すと全員分を表示します。</small>\n<div class=\"line\"><button id=\"prevIssue\">前へ</button><button id=\"nextIssue\">次へ</button></div></div>\n<div id=\"issueList\" class=\"list\"></div></details>\n<div id=\"legacy\" class=\"note pad\" hidden>通常ダウンロード、従来の直接登録、接続テスト、全作者への一括反映は以下から操作できます。</div>\n";
 
 /***/ }
 

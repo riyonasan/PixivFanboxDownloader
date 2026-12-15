@@ -660,6 +660,41 @@ class NamingTests(unittest.TestCase):
             item['ext']='png'
             self.assertEqual(client.find(payload),[])
 
+    def test_legacy_numbered_title_still_requires_source_and_original_hash(self):
+        with tempfile.TemporaryDirectory() as root:
+            mount = Path(root)
+            original = mount/'images'/'item.info'/'絵\ufffd\ufffd日-010.png'
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b'hello')
+            client = EagleClient('http://127.0.0.1:41595/api',mount/'token',
+                                 r'\\host\FanboxSpool','library',mount)
+            client.ready = lambda:'library'
+            source = meta()['registration']['website']
+            item = {'id':'item','name':original.stem,'url':source,'ext':'png','size':5,'folders':['parent']}
+            payload = {'path':'x.png','name':'絵日記-010','folderId':'parent','website':source}
+            items = [item]
+            def request(path, content=None):
+                self.assertIsNone(content)
+                if path=='folder/list':return [{'id':'parent','name':'FANBOX','children':[]}]
+                self.assertTrue(path.startswith('item/list?'))
+                return items
+            client.request=request
+            self.assertEqual(client.find(payload),[])  # The rest of the title must agree.
+            payload['name']='絵祭日-010'
+            for changes in [{'website':'other'},{'name':'絵祭日-011'},{'name':'絵A日-010'},
+                            {'name':'絵祭日'},{'name':'祭日-010'},{'path':'x.jpg'}]:
+                self.assertEqual(client.find({**payload,**changes}),[])
+            row={'fileId':'image:a','size':None,'name':'fanbox/絵祭日-010.png'}
+            self.assertEqual(client.preview(source,[row]),{'image:a':'damaged_name'})
+            self.assertEqual(client.find(payload),[item])
+            job={'size':5,'sha256':hashlib.sha256(b'hello').hexdigest()}
+            client.verify(item,job,payload,'library')
+            original.write_bytes(b'other')
+            with self.assertRaises(Held):client.verify(item,job,payload,'library')
+            items.append({**item,'id':'another','name':payload['name']})
+            self.assertEqual(len(client.find(payload)),2)
+            self.assertEqual(client.preview(source,[row]),{'image:a':'ambiguous'})
+
     def test_marked_import_verifies_actual_file_even_when_eagle_changes_name(self):
         with tempfile.TemporaryDirectory() as root:
             mount=Path(root)

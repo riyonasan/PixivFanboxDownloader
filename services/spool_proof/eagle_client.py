@@ -16,6 +16,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def same_name(actual, expected):
+    if not isinstance(actual, str):
+        return False
     if actual == expected:
         return True
     # Eagle drops pictographs but can retain variation selectors and joiners.
@@ -32,6 +34,29 @@ def same_name(actual, expected):
 def canonical_ext(value):
     value = value.lower()
     return 'jpg' if value == 'jpeg' else value
+
+
+def damaged_numbered_name(item, expected, website):
+    """A split UTF-8 character in a legacy title is a hint, never proof of identity."""
+    actual = item.get('name')
+    if not website or item.get('url') != website or not isinstance(actual, str) or '\ufffd' not in actual:
+        return False
+    left = re.fullmatch(r'(.*-)([0-9]{1,12})', actual)
+    right = re.fullmatch(r'(.*-)([0-9]{1,12})', expected)
+    if not left or not right or int(left[2]) != int(right[2]):
+        return False
+    parts = re.split('\ufffd+', left[1])
+    if len(parts) != 2 or '\ufffd' in expected:
+        return False
+    start, end = parts
+    title = right[1]
+    return (len(title) == len(start)+len(end)+1 and title.startswith(start) and title.endswith(end)
+            and not title[len(start)].isascii())
+
+
+def candidates(items, name, ext, website):
+    return [item for item in items if canonical_ext(item.get('ext',''))==canonical_ext(ext)
+            and (same_name(item.get('name',''),name) or damaged_numbered_name(item,name,website))]
 
 
 def folder_path(name):
@@ -129,13 +154,13 @@ class EagleClient:
                     folder = self._folder(path, self._preview_tree, False)
                     by_path[path] = list(self._items(folder)) if folder else []
                 name, ext = file['name'].split('/')[-1].rsplit('.', 1)
-                candidates = [x for x in by_path[path] if canonical_ext(x.get('ext',''))==canonical_ext(ext)
-                              and same_name(x.get('name',''),name)]
-                if candidates:
-                    item = candidates[0]
-                    match = len(candidates)==1 and item.get('url')==website and (
+                found = candidates(by_path[path], name, ext, website)
+                if found:
+                    item = found[0]
+                    match = len(found)==1 and item.get('url')==website and (
                         file['size'] is None or item.get('size')==file['size'])
-                    hints[file['fileId']] = 'existing' if match else 'ambiguous'
+                    hints[file['fileId']] = ('ambiguous' if not match else
+                        'damaged_name' if damaged_numbered_name(item,name,website) else 'existing')
             return hints
         except Unavailable:
             self._offline_until = time.monotonic()+60
@@ -170,8 +195,7 @@ class EagleClient:
         if marker is not None:
             return [item for item in items if item.get('annotation') == marker]
         ext = canonical_ext(payload['path'].rsplit('.',1)[-1])
-        return [item for item in items if same_name(item.get('name',''),payload['name'])
-                and canonical_ext(item.get('ext','')) == ext]
+        return candidates(items, payload['name'], ext, payload.get('website'))
 
     def verify(self, item, job, payload, library):
         if self.ready() != library:

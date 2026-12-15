@@ -29,6 +29,7 @@ export type Run = (
 export class Results extends View {
   private job?: Detail
   private page = 0
+  private filterChosen = false
   private selected = new Set<string>()
   private blocked = false
 
@@ -38,6 +39,7 @@ export class Results extends View {
   ) {
     super(root)
     this.el('filter').onchange = () => {
+      this.filterChosen = true
       this.page = 0
       this.rows()
     }
@@ -60,15 +62,35 @@ export class Results extends View {
       this.page = 0
       this.selected.clear()
       this.el<HTMLDetailsElement>('files').open = false
-      this.el<HTMLSelectElement>('filter').value = 'issues'
+      this.filterChosen = false
     }
     this.job = job
     this.blocked = blocked
     this.hide('result', !job)
     if (!job) return
-    const { total, articles, registered, saved, waiting, attention } =
-      counts(job)
+    const {
+      total,
+      articles,
+      registered,
+      saved,
+      waiting,
+      attention,
+      candidates,
+    } = counts(job)
     const { files, posts } = job
+    if (!this.filterChosen && !this.el<HTMLDetailsElement>('files').open) {
+      this.el<HTMLSelectElement>('filter').value = attention
+        ? 'issues'
+        : files.new
+          ? 'new'
+          : waiting
+            ? 'waiting'
+            : candidates
+              ? 'candidate'
+              : total
+                ? 'all'
+                : 'articles'
+    }
     const inspected = articles - (posts.inspect || 0)
     const complete =
       job.phase === 'finished' &&
@@ -108,21 +130,29 @@ export class Results extends View {
       job.confirmed ? 'Eagle登録の進捗' : '対象確認の進捗',
     )
     bar.hidden = job.spec.scope === 'none'
-    bar.max = Math.max(1, job.confirmed ? total : articles)
+    bar.max = Math.max(1, job.confirmed ? total - candidates : articles)
+    if (job.confirmed && total === candidates) bar.hidden = true
     if (['listing', 'delta'].includes(job.phase)) bar.removeAttribute('value')
     else bar.value = job.confirmed ? registered : inspected
     this.el('stats').replaceChildren()
     if (job.spec.scope !== 'none') {
-      const values = [
+      const values: [string, number][] = [
         ['対象', total],
         ['未保存', files.new || 0],
-        ['保存済み', saved],
-        ['Eagle登録済み', registered],
-        ['登録待ち', waiting],
-        ['要確認', attention],
-      ] as const
+        ['既存候補', candidates],
+      ]
+      if (files.lookup) values.push(['検索中', files.lookup])
+      if (job.confirmed || waiting || files.held)
+        values.push(['保存済み', saved])
+      values.push(['Eagle登録済み', registered])
+      if (job.confirmed || waiting) values.push(['登録待ち', waiting])
+      if (job.confirmed || attention) values.push(['要確認', attention])
       for (const [name, n] of values) {
-        const value = element('span', name)
+        const value = element(
+          'span',
+          name,
+          name === '要確認' && n ? 'warn' : '',
+        )
         value.prepend(element('strong', String(n), n ? '' : 'zero'))
         this.el('stats').append(value)
       }
@@ -163,31 +193,41 @@ export class Results extends View {
         .filter(Boolean)
         .join(' ／ '),
     )
+    const damaged = job.items.filter(
+      (f) => f.state === 'candidate' && f.reason === 'damaged_name',
+    ).length
+    this.text(
+      'candidates',
+      candidates
+        ? '既存候補は一括取得から除外します。必要な分だけ原本を照合できます。'
+        : '',
+    )
     const notices = [
-      files.lookup && 'Eagleで既存候補を検索中です。',
+      damaged &&
+        '既存候補のうち ' + damaged + ' 件はEagleの名前に文字化けがあります。',
       files.previous &&
         '従来の画像受付 ' +
           files.previous +
           '件は原寸未確認です。登録済みの原本数に含めず、再取得も行いません。',
 
       reason(job.pause || job.last_error),
-      files.candidate &&
-        '既存候補 ' +
-          files.candidate +
-          '件は一括取得をスキップ。必要なものだけ原本を取得して照合できます。',
       job.offline &&
         'Eagle未接続で調べた ' + job.offline + '件は登録前に照合します。',
       files.held &&
         'Eagleで未確認 ' + files.held + '件。下の詳細から照合できます。',
       files.failed &&
         '未保存の失敗 ' + files.failed + '件。該当分のみ再試行できます。',
-      !job.confirmed &&
-        job.phase === 'ready' &&
-        !files.new &&
-        job.spec.watch === 'keep' &&
-        '新たに取得する対象がありません。',
-      job.selected && '選択したファイルだけを処理しました。',
     ]
+    const note =
+      !job.confirmed &&
+      job.phase === 'ready' &&
+      !files.new &&
+      job.spec.watch === 'keep'
+        ? '新たに取得する対象がありません。'
+        : job.selected
+          ? '選択したファイルだけが取得対象です。'
+          : ''
+    this.text('scopeNote', note)
     this.text('reason', notices.filter(Boolean).join(' '))
     this.actions()
     this.rows()
@@ -287,10 +327,15 @@ export class Results extends View {
             filter === 'all' ||
             filter === f.state ||
             (filter === 'issues' &&
-              ['candidate', 'failed', 'held', 'previous'].includes(f.state)) ||
+              ['failed', 'held', 'previous'].includes(f.state)) ||
             (filter === 'waiting' &&
               ['pending', 'retry', 'checking', 'submitting'].includes(f.state)),
         )
+    if (filter === 'candidate')
+      items.sort(
+        (a, b) =>
+          Number(a.reason === 'existing') - Number(b.reason === 'existing'),
+      )
     const total = Math.max(1, Math.ceil(items.length / 25))
     this.page = Math.max(0, Math.min(this.page, total - 1))
     this.disable('prevFile', this.page === 0)

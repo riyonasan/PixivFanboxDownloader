@@ -402,7 +402,7 @@ class Imports:
                 hint = known.get(ident)
                 self.db.execute("""UPDATE import_files SET state=?,reason=?
                     WHERE job=? AND post=? AND file_id=? AND state='lookup'""",
-                    ('candidate' if hint in ('existing','ambiguous') else 'new', hint, key, post, ident))
+                    ('candidate' if hint in ('existing','ambiguous','damaged_name') else 'new', hint, key, post, ident))
             self.db.execute("""UPDATE import_jobs SET phase='ready',updated=?
                 WHERE id=? AND phase='preview' AND lease IS NULL AND pause IS NULL
                 AND NOT EXISTS (SELECT 1 FROM import_posts WHERE job=? AND state='inspect')

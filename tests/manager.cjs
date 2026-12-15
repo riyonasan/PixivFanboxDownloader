@@ -125,11 +125,20 @@ test('saved and registered counts overlap, held ZIPs remain unresolved', () => {
       total: 1038,
       registered: 1032,
       saved: 1038,
+      candidates: 0,
       attention: 6,
       waiting: 0,
       articles: 146,
     },
   )
+  const preview = counts({
+    files: { candidate: 25, new: 1, lookup: 4 },
+    posts: { planned: 73 },
+  })
+  assert.equal(preview.total, 30)
+  assert.equal(preview.candidates, 25)
+  assert.equal(preview.attention, 0)
+  assert.equal(preview.registered, 0)
   for (const [status, reason] of [
     [429, 'rate'],
     [401, 'auth'],
@@ -414,7 +423,7 @@ function transferHarness({
   let fullScans = 0
   const chrome = {
     runtime: {
-      getManifest: () => ({ version: '5.2.0' }),
+      getManifest: () => ({ version: '5.2.1' }),
       onMessage: { addListener() {}, removeListener() {} },
     },
     storage: {
