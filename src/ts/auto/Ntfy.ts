@@ -15,7 +15,7 @@ function getNtfyURL() {
 export async function notifyAutoPost(
   task: AutoPendingPost,
   success: boolean,
-  details?: { creatorName?: string; postTitle?: string },
+  details?: { creatorName?: string; postTitle?: string; missingStatus?: 404 | 410 },
 ) {
   const url = await getNtfyURL()
   if (!url) return
@@ -28,13 +28,17 @@ export async function notifyAutoPost(
     'Content-Type': 'text/plain; charset=utf-8',
     Click: postURL,
   }
-  if (!success) headers.Title = 'FANBOX auto task failed'
+  if (!success) {
+    headers.Title = details?.missingStatus ? 'FANBOX post unavailable' : 'FANBOX auto task failed'
+  }
   const response = await fetch(url, {
     method: 'POST',
     headers,
     body: success
       ? `${details!.creatorName}\n${details!.postTitle}\n${postURL}`
-      : `${task.creatorId}: 自動取得に失敗しました。次回再試行します。\n${postURL}`,
+      : details?.missingStatus
+        ? `${task.creatorId}: 再確認しても記事が見つからないため、この記事の自動取得を終了しました（HTTP ${details.missingStatus}）。\n${postURL}`
+        : `${task.creatorId}: 自動取得に失敗しました。次回再試行します。\n${postURL}`,
     credentials: 'omit',
     signal: AbortSignal.timeout(10000),
   })

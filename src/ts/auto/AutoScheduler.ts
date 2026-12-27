@@ -19,7 +19,7 @@ interface ActivePost {
 }
 
 const alarmName = 'fanboxAutoCheck'
-const restrictedRetryMs = 24 * 60 * 60 * 1000
+const dailyRetryMs = 24 * 60 * 60 * 1000
 let checking = false
 let preferImport = true
 let scanning = false
@@ -377,10 +377,13 @@ async function finishPost(message: {
   startedAt: number
   success: boolean
   skipped?: boolean
+  missingStatus?: 404 | 410
   creatorName?: string
   postTitle?: string
 }) {
-  const active = await updateAutoState(async () => {
+  const missing = !message.success && !message.skipped &&
+    (message.missingStatus === 404 || message.missingStatus === 410)
+  const result = await updateAutoState(async () => {
     const active = await getActive()
     if (
       !active ||
@@ -389,49 +392,47 @@ async function finishPost(message: {
       active.startedAt !== message.startedAt
     )
       return
-    const stored = await chrome.storage.local.get(autoPendingKey)
+    const stored = await chrome.storage.local.get([autoPendingKey, autoStatusKey])
     const pending = (stored[autoPendingKey] || []) as AutoPendingPost[]
+    const status = (stored[autoStatusKey] || {}) as AutoStatus
+    const index = pending.findIndex((item) => item.postId === message.postId)
+    const entry = pending[index]
+    const excluded = missing && !!entry?.lastMissingStatus
+    const completed = message.success && !message.skipped
+    if (completed || excluded) {
+      // The scan cursor already covers this post. Keep the creator and all other posts.
+      if (entry) pending.splice(index, 1)
+    } else if (entry) {
+      entry.restricted = !!message.skipped
+      entry.retryAfter = Date.now() + (message.skipped || missing ? dailyRetryMs : 60 * 60 * 1000)
+      if (missing) entry.lastMissingStatus = message.missingStatus
+      else delete entry.lastMissingStatus
+    }
+
+    if (missing && entry) {
+      const action = excluded ? '自動取得を終了しました。' : '24時間後に再確認します。'
+      status.lastError = `${message.creatorId}: 記事 ${message.postId} が見つかりません（HTTP ${message.missingStatus}）。${action}`
+    } else if (message.skipped) {
+      if (status.lastError?.startsWith(`${message.creatorId}:`)) status.lastError = ''
+    } else if (completed) {
+      status.lastCompletedAt = Date.now()
+      status.lastError = ''
+    } else if (!missing) {
+      status.lastError = `${message.creatorId}: 取り込みに失敗しました。次回再試行します。`
+    }
+    // A repeated result must not turn the first 404 into its own confirmation.
     await chrome.storage.local.set({
-      [autoPendingKey]:
-        message.success && !message.skipped
-          ? pending.filter((item) => item.postId !== message.postId)
-          : pending.map((item) =>
-              item.postId === message.postId
-                ? {
-                    ...item,
-                    restricted: !!message.skipped,
-                    retryAfter:
-                      Date.now() +
-                      (message.skipped ? restrictedRetryMs : 60 * 60 * 1000),
-                  }
-                : item,
-            ),
+      [autoPendingKey]: pending,
+      [autoStatusKey]: status,
+      [autoActiveKey]: null,
     })
-    const previousStatus = await chrome.storage.local.get(autoStatusKey)
-    const status = (previousStatus[autoStatusKey] || {}) as AutoStatus
-    await chrome.storage.local.set({
-      [autoStatusKey]: {
-        ...status,
-        ...(message.skipped
-          ? {
-              lastError: status.lastError?.startsWith(`${message.creatorId}:`)
-                ? ''
-                : status.lastError,
-            }
-          : message.success
-            ? { lastCompletedAt: Date.now(), lastError: '' }
-            : {
-                lastError: `${message.creatorId}: 取り込みに失敗しました。次回再試行します。`,
-              }),
-      },
-    })
-    await chrome.storage.local.remove(autoActiveKey)
-    return active
+    return { active, notify: !message.skipped && (!missing || excluded) }
   })
-  if (!active) return
+  if (!result) return
+  const { active, notify } = result
   await new Promise((resolve) => setTimeout(resolve, 1000))
   await chrome.tabs.remove(active.tabId).catch(() => {})
-  if (!message.skipped) {
+  if (notify) {
     await notifyAutoPost(active.task, message.success, message).catch((error) =>
       console.warn('Automatic FANBOX notification failed', error),
     )

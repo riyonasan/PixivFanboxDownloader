@@ -2381,6 +2381,7 @@ __webpack_require__.r(__webpack_exports__);
 
 
 class InitPostPage extends _InitPageBase__WEBPACK_IMPORTED_MODULE_3__.InitPageBase {
+    autoTask;
     autoPostDetails;
     autoMessageListener;
     autoEventListeners = [];
@@ -2400,12 +2401,11 @@ class InitPostPage extends _InitPageBase__WEBPACK_IMPORTED_MODULE_3__.InitPageBa
                 this.readyCrawl();
             }
         });
-        let active = null;
         const finish = (result) => {
-            if (!active)
+            const task = this.autoTask;
+            if (!task)
                 return;
-            const task = active;
-            active = null;
+            this.autoTask = undefined;
             (0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_10__.setAutoProfile)(null);
             chrome.runtime.sendMessage({
                 msg: 'auto_result',
@@ -2430,13 +2430,13 @@ class InitPostPage extends _InitPageBase__WEBPACK_IMPORTED_MODULE_3__.InitPageBa
             if (message.msg !== 'auto_start')
                 return;
             const postId = _utils_Utils__WEBPACK_IMPORTED_MODULE_5__.Utils.getURLPathField(window.location.pathname, 'posts');
-            if (active || _States__WEBPACK_IMPORTED_MODULE_7__.states.busy || postId !== message.postId) {
+            if (this.autoTask || _States__WEBPACK_IMPORTED_MODULE_7__.states.busy || postId !== message.postId) {
                 sendResponse({ accepted: false, error: 'Post is not ready' });
                 return;
             }
             const start = () => {
                 this.autoPostDetails = undefined;
-                active = {
+                this.autoTask = {
                     creatorId: message.profile.creatorId,
                     postId,
                     startedAt: message.startedAt,
@@ -2467,6 +2467,7 @@ class InitPostPage extends _InitPageBase__WEBPACK_IMPORTED_MODULE_3__.InitPageBa
             window.removeEventListener(event, listener);
         }
         ;(0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_10__.setAutoProfile)(null);
+        this.autoTask = undefined;
         this.autoPostDetails = undefined;
     }
     nextStep() {
@@ -2476,7 +2477,17 @@ class InitPostPage extends _InitPageBase__WEBPACK_IMPORTED_MODULE_3__.InitPageBa
     async fetchPost() {
         await _CrawlInterval__WEBPACK_IMPORTED_MODULE_9__.crawlInterval.wait();
         try {
-            const data = await _API__WEBPACK_IMPORTED_MODULE_4__.API.getPost(_utils_Utils__WEBPACK_IMPORTED_MODULE_5__.Utils.getURLPathField(window.location.pathname, 'posts'), (0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_10__.getAutoProfile)() ? 25000 : undefined);
+            const postId = _utils_Utils__WEBPACK_IMPORTED_MODULE_5__.Utils.getURLPathField(window.location.pathname, 'posts');
+            const task = this.autoTask;
+            const data = await _API__WEBPACK_IMPORTED_MODULE_4__.API.getPost(postId, (0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_10__.getAutoProfile)() ? 25000 : undefined)
+                .catch((error) => {
+                // Only post.info for this task can establish that an article is missing.
+                const status = error?.status;
+                if (task?.postId === postId && (status === 404 || status === 410)) {
+                    task.missingStatus = status;
+                }
+                throw error;
+            });
             const post = data.body.post || data.body;
             const autoProfile = (0,_auto_AutoSession__WEBPACK_IMPORTED_MODULE_10__.getAutoProfile)();
             if (autoProfile) {

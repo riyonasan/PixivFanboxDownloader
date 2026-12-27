@@ -131,7 +131,7 @@ __webpack_require__.r(__webpack_exports__);
 
 
 const alarmName = 'fanboxAutoCheck';
-const restrictedRetryMs = 24 * 60 * 60 * 1000;
+const dailyRetryMs = 24 * 60 * 60 * 1000;
 let checking = false;
 let preferImport = true;
 let scanning = false;
@@ -473,53 +473,64 @@ async function runAutoCheck() {
     }
 }
 async function finishPost(message) {
-    const active = await updateAutoState(async () => {
+    const missing = !message.success && !message.skipped &&
+        (message.missingStatus === 404 || message.missingStatus === 410);
+    const result = await updateAutoState(async () => {
         const active = await getActive();
         if (!active ||
             active.task.creatorId !== message.creatorId ||
             active.task.postId !== message.postId ||
             active.startedAt !== message.startedAt)
             return;
-        const stored = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey);
+        const stored = await chrome.storage.local.get([_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey, _AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey]);
         const pending = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey] || []);
+        const status = (stored[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey] || {});
+        const index = pending.findIndex((item) => item.postId === message.postId);
+        const entry = pending[index];
+        const excluded = missing && !!entry?.lastMissingStatus;
+        const completed = message.success && !message.skipped;
+        if (completed || excluded) {
+            // The scan cursor already covers this post. Keep the creator and all other posts.
+            if (entry)
+                pending.splice(index, 1);
+        }
+        else if (entry) {
+            entry.restricted = !!message.skipped;
+            entry.retryAfter = Date.now() + (message.skipped || missing ? dailyRetryMs : 60 * 60 * 1000);
+            if (missing)
+                entry.lastMissingStatus = message.missingStatus;
+            else
+                delete entry.lastMissingStatus;
+        }
+        if (missing && entry) {
+            const action = excluded ? '自動取得を終了しました。' : '24時間後に再確認します。';
+            status.lastError = `${message.creatorId}: 記事 ${message.postId} が見つかりません（HTTP ${message.missingStatus}）。${action}`;
+        }
+        else if (message.skipped) {
+            if (status.lastError?.startsWith(`${message.creatorId}:`))
+                status.lastError = '';
+        }
+        else if (completed) {
+            status.lastCompletedAt = Date.now();
+            status.lastError = '';
+        }
+        else if (!missing) {
+            status.lastError = `${message.creatorId}: 取り込みに失敗しました。次回再試行します。`;
+        }
+        // A repeated result must not turn the first 404 into its own confirmation.
         await chrome.storage.local.set({
-            [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey]: message.success && !message.skipped
-                ? pending.filter((item) => item.postId !== message.postId)
-                : pending.map((item) => item.postId === message.postId
-                    ? {
-                        ...item,
-                        restricted: !!message.skipped,
-                        retryAfter: Date.now() +
-                            (message.skipped ? restrictedRetryMs : 60 * 60 * 1000),
-                    }
-                    : item),
+            [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoPendingKey]: pending,
+            [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey]: status,
+            [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoActiveKey]: null,
         });
-        const previousStatus = await chrome.storage.local.get(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey);
-        const status = (previousStatus[_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey] || {});
-        await chrome.storage.local.set({
-            [_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoStatusKey]: {
-                ...status,
-                ...(message.skipped
-                    ? {
-                        lastError: status.lastError?.startsWith(`${message.creatorId}:`)
-                            ? ''
-                            : status.lastError,
-                    }
-                    : message.success
-                        ? { lastCompletedAt: Date.now(), lastError: '' }
-                        : {
-                            lastError: `${message.creatorId}: 取り込みに失敗しました。次回再試行します。`,
-                        }),
-            },
-        });
-        await chrome.storage.local.remove(_AutoTypes__WEBPACK_IMPORTED_MODULE_1__.autoActiveKey);
-        return active;
+        return { active, notify: !message.skipped && (!missing || excluded) };
     });
-    if (!active)
+    if (!result)
         return;
+    const { active, notify } = result;
     await new Promise((resolve) => setTimeout(resolve, 1000));
     await chrome.tabs.remove(active.tabId).catch(() => { });
-    if (!message.skipped) {
+    if (notify) {
         await (0,_Ntfy__WEBPACK_IMPORTED_MODULE_2__.notifyAutoPost)(active.task, message.success, message).catch((error) => console.warn('Automatic FANBOX notification failed', error));
     }
     void startNextPost().catch((error) => console.error('Automatic FANBOX import failed', error));
@@ -692,14 +703,17 @@ async function notifyAutoPost(task, success, details) {
         'Content-Type': 'text/plain; charset=utf-8',
         Click: postURL,
     };
-    if (!success)
-        headers.Title = 'FANBOX auto task failed';
+    if (!success) {
+        headers.Title = details?.missingStatus ? 'FANBOX post unavailable' : 'FANBOX auto task failed';
+    }
     const response = await fetch(url, {
         method: 'POST',
         headers,
         body: success
             ? `${details.creatorName}\n${details.postTitle}\n${postURL}`
-            : `${task.creatorId}: 自動取得に失敗しました。次回再試行します。\n${postURL}`,
+            : details?.missingStatus
+                ? `${task.creatorId}: 再確認しても記事が見つからないため、この記事の自動取得を終了しました（HTTP ${details.missingStatus}）。\n${postURL}`
+                : `${task.creatorId}: 自動取得に失敗しました。次回再試行します。\n${postURL}`,
         credentials: 'omit',
         signal: AbortSignal.timeout(10000),
     });

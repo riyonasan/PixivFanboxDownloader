@@ -18,6 +18,7 @@ export interface AutoPendingPost {
   fee: number
   retryAfter?: number
   restricted?: boolean
+  lastMissingStatus?: 404 | 410
 }
 
 export const autoProfilesKey = 'autoCreatorProfiles'

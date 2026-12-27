@@ -12,6 +12,12 @@ import { AutoCreatorProfile } from './auto/AutoTypes'
 import { getAutoProfile, setAutoProfile } from './auto/AutoSession'
 
 class InitPostPage extends InitPageBase {
+  private autoTask?: {
+    creatorId: string
+    postId: string
+    startedAt: number
+    missingStatus?: 404 | 410
+  }
   private autoPostDetails?: { creatorName: string; postTitle: string }
   private autoMessageListener?: Parameters<
     typeof chrome.runtime.onMessage.addListener
@@ -39,15 +45,10 @@ class InitPostPage extends InitPageBase {
       }
     })
 
-    let active: {
-      creatorId: string
-      postId: string
-      startedAt: number
-    } | null = null
     const finish = (result: 'success' | 'failure' | 'skipped') => {
-      if (!active) return
-      const task = active
-      active = null
+      const task = this.autoTask
+      if (!task) return
+      this.autoTask = undefined
       setAutoProfile(null)
       chrome.runtime.sendMessage({
         msg: 'auto_result',
@@ -72,13 +73,13 @@ class InitPostPage extends InitPageBase {
     this.autoMessageListener = (message, _sender, sendResponse) => {
       if (message.msg !== 'auto_start') return
       const postId = Utils.getURLPathField(window.location.pathname, 'posts')
-      if (active || states.busy || postId !== message.postId) {
+      if (this.autoTask || states.busy || postId !== message.postId) {
         sendResponse({ accepted: false, error: 'Post is not ready' })
         return
       }
       const start = () => {
         this.autoPostDetails = undefined
-        active = {
+        this.autoTask = {
           creatorId: message.profile.creatorId,
           postId,
           startedAt: message.startedAt,
@@ -109,6 +110,7 @@ class InitPostPage extends InitPageBase {
       window.removeEventListener(event, listener)
     }
     setAutoProfile(null)
+    this.autoTask = undefined
     this.autoPostDetails = undefined
   }
 
@@ -121,10 +123,17 @@ class InitPostPage extends InitPageBase {
     await crawlInterval.wait()
 
     try {
-      const data = await API.getPost(
-        Utils.getURLPathField(window.location.pathname, 'posts'),
-        getAutoProfile() ? 25000 : undefined,
-      )
+      const postId = Utils.getURLPathField(window.location.pathname, 'posts')
+      const task = this.autoTask
+      const data = await API.getPost(postId, getAutoProfile() ? 25000 : undefined)
+        .catch((error) => {
+          // Only post.info for this task can establish that an article is missing.
+          const status = error?.status
+          if (task?.postId === postId && (status === 404 || status === 410)) {
+            task.missingStatus = status
+          }
+          throw error
+        })
       const post = data.body.post || data.body
       const autoProfile = getAutoProfile()
       if (autoProfile) {

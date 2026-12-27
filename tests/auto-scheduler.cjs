@@ -83,6 +83,7 @@ function harness(initial = {}) {
         },
         async set(values) {
           Object.assign(store, copy(values))
+          h.afterWrite?.(copy(store))
           await Promise.resolve()
         },
         async remove(key) {
@@ -461,4 +462,165 @@ test('an explicit rate limit in the active new-post tab gates other new and mana
   h.takeImportStep=async()=>assert.fail('rate limit')
   await h.finish({success:false})
   assert.equal(h.starts.length,1)
+})
+
+test('missing post waits a full day across restarts then leaves the queue with one URL notification', async () => {
+  const first = harness({ autoPendingPosts: [post(), post('2'), held('3')] })
+  await first.startNextPost()
+  await first.finish({ missingStatus: 404 })
+  const waiting = first.store.autoPendingPosts[0]
+  assert.equal(waiting.retryAfter, NOW + DAY)
+  assert.equal(waiting.lastMissingStatus, 404)
+  assert.equal(waiting.restricted, false)
+  assert.equal(first.notifications.length, 0)
+  assert.equal(first.store.autoActivePost.task.postId, '2')
+  await first.finish({ success: true })
+  const h = harness(first.store)
+  h.setTime(NOW + DAY - 1)
+  await h.runAutoCheck()
+  assert.equal(h.starts.length, 0)
+  h.setTime(NOW + DAY)
+  await h.startNextPost()
+  const active = h.store.autoActivePost
+  assert.equal(active.task.postId, '1')
+  await h.finish({ missingStatus: 410 })
+  await h.finishPost({ ...active.task, startedAt: active.startedAt, success: false, missingStatus: 410 })
+  assert.deepEqual(h.store.autoPendingPosts, [held('3')])
+  assert.equal(h.store.autoActivePost.task.postId, '3')
+  assert.equal(h.store.autoCreatorProfiles.length, 1)
+  assert.equal(h.store.autoDownloadStatus.lastCompletedAt, NOW)
+  assert.match(h.store.autoDownloadStatus.lastError, /410.*終了/)
+  assert.equal(h.notifications.length, 1)
+  const requests = []
+  const ntfy = { exports: {}, AbortSignal, chrome: { runtime: { getURL: () => 'config' } },
+    fetch: async (url, options) => {
+      if (url === 'config') return { ok: true, json: async () => ({ url: 'mock' }) }
+      requests.push(options)
+      return { ok: true }
+    } }
+  vm.runInNewContext(compile('Ntfy'), ntfy)
+  await ntfy.exports.notifyAutoPost(...h.notifications[0])
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].headers.Click, 'https://www.fanbox.cc/@a/posts/1')
+  assert.ok(requests[0].body.endsWith(requests[0].headers.Click))
+  assert.match(requests[0].body, /終了.*410/)
+  assert.doesNotMatch(requests[0].body, /再試行/)
+})
+
+test('a restored post completes normally, even after a 410', async () => {
+  const h = harness({ autoPendingPosts: [post()] })
+  await h.startNextPost()
+  await h.finish({ missingStatus: 410 })
+  assert.equal(h.notifications.length, 0)
+  h.setTime(NOW + DAY)
+  await h.startNextPost()
+  await h.finish({ success: true, creatorName: 'a', postTitle: 'restored' })
+  assert.deepEqual(h.store.autoPendingPosts, [])
+  assert.equal(h.notifications.length, 1)
+  assert.equal(h.notifications[0][1], true)
+  assert.equal(h.store.autoDownloadStatus.lastCompletedAt, NOW + DAY)
+})
+
+test('an intervening failure or restriction cancels the previous missing result', async () => {
+  for (const skipped of [false, true]) {
+    const h = harness({ autoPendingPosts: [post('1', 'a', { lastMissingStatus: 404 })] })
+    await h.startNextPost()
+    await h.finish({ skipped })
+    const entry = h.store.autoPendingPosts[0]
+    assert.equal(entry.lastMissingStatus, undefined)
+    assert.equal(entry.retryAfter, NOW + (skipped ? DAY : HOUR))
+    assert.equal(h.notifications.length, skipped ? 0 : 1)
+    h.setTime(entry.retryAfter)
+    await h.startNextPost()
+    await h.finish({ missingStatus: 404 })
+    assert.equal(h.store.autoPendingPosts[0].retryAfter, entry.retryAfter + DAY)
+    assert.equal(h.notifications.length, skipped ? 0 : 1)
+  }
+})
+
+test('an already removed subscription cannot be requeued or reported as excluded', async () => {
+  const h = harness({ autoPendingPosts: [post('1', 'a', { lastMissingStatus: 410 })] })
+  await h.startNextPost()
+  await h.message({ msg: 'auto_save_profiles', profiles: [] })
+  await h.finish({ missingStatus: 410 })
+  assert.deepEqual(h.store.autoPendingPosts, [])
+  assert.equal(h.notifications.length, 0)
+})
+
+// Exercise the actual content message and HTTP handling without opening a tab.
+const pageCode = compile('../InitPostPage')
+const apiCode = compile('../API')
+async function pageResult(status, source = 'article') {
+  const events = new EventTarget()
+  const location = { pathname: '/@a/posts/1' }
+  const fire = (name) => events.dispatchEvent(new Event(name))
+  const results = []
+  let start, profile, pending
+  class Page {
+    init() { this.initAny() }
+    readyCrawl() { pending = this.fetchPost() }
+    async fetchAllComments() {
+      if (source === 'comments') throw { status }
+    }
+    afterFetchPost() { fire('downloadStop') } // file error after article retrieval
+  }
+  const api = { exports: {}, AbortSignal, fetch: async (url) => {
+    assert.ok(url.includes('/post.info?postId='))
+    if (source === 'article' || source === 'navigated') return { ok: false, status }
+    return { ok: true, json: async () => ({ body: { id: '1', creatorId: 'a', body: {} } }) }
+  } }
+  vm.runInNewContext(apiCode, api)
+  const modules = {
+    './API': api.exports,
+    './InitPageBase': { InitPageBase: Page },
+    './EVT': { EVT: { list: new Proxy({}, { get: (_, k) => k }), fire,
+      bindOnce: (_, name, cb) => events.addEventListener(name, cb) } },
+    './States': { states: { settingInitialized: true } },
+    './utils/Utils': { Utils: { getURLPathField: path => path.split('/').pop() } },
+    './auto/AutoSession': { getAutoProfile: () => profile, setAutoProfile: p => { profile = p } },
+    './CrawlInterval': { crawlInterval: { wait: async () => {}, addTime() {} } },
+    './Log': { log: { error() {} } },
+  }
+  events.location = location
+  const context = { exports: {}, location, window: events, require: name => modules[name] || {},
+    chrome: { runtime: { onMessage: { addListener: fn => { start = fn } },
+      sendMessage: async msg => { results.push(msg) } } } }
+  vm.runInNewContext(pageCode, context)
+  new context.exports.InitPostPage()
+  start({ msg: 'auto_start', profile: { creatorId: 'a' }, postId: '1', startedAt: NOW }, {},
+    reply => assert.equal(reply.accepted, true))
+  if (source === 'navigated') location.pathname = '/@a/posts/2'
+  await pending
+  const finished = results.filter(r => r.msg === 'auto_result')
+  assert.equal(finished.length, 1)
+  assert.equal(finished[0].success, false)
+  return finished[0]
+}
+
+test('only a matching post.info 404 or 410 marks the article as missing', async () => {
+  for (const status of [404, 410]) {
+    assert.equal((await pageResult(status)).missingStatus, status)
+    for (const source of ['comments', 'file', 'navigated']) {
+      assert.equal((await pageResult(status, source)).missingStatus, undefined)
+    }
+  }
+  for (const status of [401, 403, 429, 500]) {
+    assert.equal((await pageResult(status)).missingStatus, undefined)
+  }
+})
+
+test('a restart at the first missing result cannot count its redelivery as a second attempt', async () => {
+  const h = harness({ autoPendingPosts: [post()] })
+  await h.startNextPost()
+  const active = h.store.autoActivePost
+  let persisted
+  h.afterWrite = snapshot => { persisted ??= snapshot }
+  await h.finish({ missingStatus: 404 })
+  const restarted = harness(persisted)
+  await restarted.finishPost({
+    ...active.task, startedAt: active.startedAt, success: false, missingStatus: 404,
+  })
+  assert.equal(restarted.store.autoPendingPosts[0].retryAfter, NOW + DAY)
+  assert.equal(restarted.notifications.length, 0)
+  assert.ok(!restarted.store.autoActivePost)
 })
